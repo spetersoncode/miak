@@ -1,0 +1,12 @@
+name = "truchet"
+
+[params]
+# Tile period in aspect_uv units. Smaller = denser tiling.
+period = 0.18
+# Arc thickness as a fraction of tile size.
+thickness = 0.18
+# Hue rotation rate (turns per second).
+hue_rate = 0.05
+
+[[passes]]
+shader = "main.wgsl"

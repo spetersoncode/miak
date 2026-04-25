@@ -1197,6 +1197,7 @@ dependencies = [
  "cpal",
  "env_logger",
  "log",
+ "naga",
  "notify",
  "pipewire",
  "pollster",

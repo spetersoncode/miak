@@ -73,6 +73,19 @@ fn spec(t: f32) -> f32 {
   return clamp(mix(a, b, frac), 0.0, 1.0);
 }
 
+// Mean spectrum energy over [lo, hi] (both in [0,1] log-spectrum coords).
+// 8 evenly-spaced samples — cheap and stable for "kick band" / "hat band"
+// energies without committing to specific bin indices. Caller picks the
+// band; e.g. `spec_band(0.0, 0.12)` ≈ kick energy.
+fn spec_band(lo: f32, hi: f32) -> f32 {
+  var sum = 0.0;
+  for (var i = 0; i < 8; i = i + 1) {
+    let t = mix(lo, hi, (f32(i) + 0.5) / 8.0);
+    sum = sum + spec(t);
+  }
+  return sum * 0.125;
+}
+
 // ---- coordinate primitives ----------------------------------------------
 // Centered, aspect-corrected UV: (0,0) at center; x ranges ±aspect/2, y ±0.5.
 // Use this for any radial/distance work so circles stay round.
@@ -89,6 +102,29 @@ fn rot2(theta: f32) -> mat2x2<f32> {
   let s = sin(theta);
   let c = cos(theta);
   return mat2x2<f32>(c, -s, s, c);
+}
+// Kaleidoscopic fold into N wedges. Returns the cartesian position with
+// theta folded into [0, TAU/N], mirroring odd wedges so boundaries line up.
+// Use this instead of writing the fold by hand: any term downstream that
+// references the wedge index `k` or the unfolded theta produces a visible
+// hard line at the boundary (see presets/README.md). The returned vec2 is
+// purely a function of (r, folded_theta), so anything you compute from it
+// is automatically wedge-safe.
+fn kaleido(p: vec2<f32>, segments: f32) -> vec2<f32> {
+  let n = max(segments, 2.0);
+  let wedge = TAU / n;
+  let r = length(p);
+  let theta = atan2(p.y, p.x);
+  let k = floor((theta + PI) / wedge);
+  var ft = (theta + PI) - k * wedge;
+  if ((u32(k) & 1u) == 1u) {
+    ft = wedge - ft;
+  }
+  return vec2<f32>(cos(ft), sin(ft)) * r;
+}
+// `smoothstep(lo, hi, x)` with the argument order people actually want.
+fn ramp(x: f32, lo: f32, hi: f32) -> f32 {
+  return smoothstep(lo, hi, x);
 }
 
 // ---- color primitives ---------------------------------------------------
@@ -113,10 +149,37 @@ fn palette_v(t: f32, v: f32) -> vec3<f32> {
 fn reinhard(c: vec3<f32>) -> vec3<f32> {
   return c / (vec3<f32>(1.0) + c);
 }
+// HSV → RGB. h in turns ([0,1) wraps around the wheel), s and v in [0,1].
+// Use when you want precise hue control independent of palette() — e.g.
+// quantizing hue to discrete steps, or driving hue from a per-cell hash.
+fn hsv2rgb(h: f32, s: f32, v: f32) -> vec3<f32> {
+  let p = abs(fract(vec3<f32>(h) + vec3<f32>(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - vec3<f32>(3.0));
+  let rgb = clamp(p - vec3<f32>(1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+  return v * mix(vec3<f32>(1.0), rgb, s);
+}
+// Rotate hue of an existing RGB color by `h` turns. Cheap Rodrigues
+// rotation around the (1,1,1) gray axis — preserves brightness and
+// saturation, no HSV round-trip. Useful for "shift the hue with the
+// music" on a layer whose color already comes from a palette.
+fn hue_shift(rgb: vec3<f32>, h: f32) -> vec3<f32> {
+  let k = vec3<f32>(0.57735);
+  let c = cos(TAU * h);
+  let s = sin(TAU * h);
+  return rgb * c + cross(k, rgb) * s + k * dot(k, rgb) * (1.0 - c);
+}
 
 // ---- noise / hash primitives --------------------------------------------
 fn hash21(p: vec2<f32>) -> f32 {
   return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+// vec2 → vec2 hash. Use for cell offsets / jitter where you need two
+// uncorrelated random values per cell.
+fn hash22(p: vec2<f32>) -> vec2<f32> {
+  let q = vec2<f32>(
+    dot(p, vec2<f32>(127.1, 311.7)),
+    dot(p, vec2<f32>(269.5, 183.3)),
+  );
+  return fract(sin(q) * 43758.5453);
 }
 // Smooth value noise on a unit grid. Returns roughly [0,1].
 fn value_noise2(p: vec2<f32>) -> f32 {
@@ -140,6 +203,22 @@ fn fbm2(p_in: vec2<f32>) -> f32 {
     amp = amp * 0.5;
   }
   return sum;
+}
+// Iconic Inigo-Quilez domain warp: sample fbm at p, use the result as an
+// offset to perturb p itself. `amp` ≈ how far points are pushed in input
+// space. Use sparingly: re-evaluating fbm twice per fragment is the cost.
+fn fbm_warp(p: vec2<f32>, amp: f32) -> vec2<f32> {
+  let q = vec2<f32>(
+    fbm2(p),
+    fbm2(p + vec2<f32>(5.2, 1.3)),
+  );
+  return p + amp * (q - vec2<f32>(0.5));
+}
+// Exponential smooth-min. Use to merge two SDFs into a single blob with
+// a soft transition of width ~k. k=0 collapses to plain min().
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+  let h = max(k - abs(a - b), 0.0) / max(k, 1e-5);
+  return min(a, b) - h * h * k * 0.25;
 }
 
 // ---- sparkles -----------------------------------------------------------
@@ -179,6 +258,12 @@ fn sdf_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
   let ba = b - a;
   let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
   return length(pa - ba * h);
+}
+// Axis-aligned box; b is the half-extent. For a thick line, do
+// `sdf_segment(p, a, b) - w * 0.5`.
+fn sdf_box(p: vec2<f32>, b: vec2<f32>) -> f32 {
+  let d = abs(p) - b;
+  return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
 }
 
 // ---- Vertex shader (fullscreen triangle) --------------------------------

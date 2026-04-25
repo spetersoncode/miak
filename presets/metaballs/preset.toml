@@ -1,0 +1,12 @@
+name = "metaballs"
+
+[params]
+# Number of blobs (clamped 2..7).
+count = 6.0
+# Smooth-min blend width — higher = smoother merges, looser blobs.
+blend = 0.18
+# Base blob radius (audio inflates this).
+radius = 0.16
+
+[[passes]]
+shader = "main.wgsl"

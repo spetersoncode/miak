@@ -1,0 +1,12 @@
+name = "voronoi"
+
+[params]
+# Cell density — number of cells across the wider screen dimension.
+density = 7.0
+# Edge thickness as a fraction of cell size.
+edge_width = 0.06
+# How aggressively beat lights random cells.
+beat_lift = 0.7
+
+[[passes]]
+shader = "main.wgsl"

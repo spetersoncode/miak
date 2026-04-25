@@ -1,27 +1,20 @@
 // kaleidoscope — N-fold rotational symmetry sampling the spectrum along
-// radius. After folding theta into a wedge, every per-fragment quantity
-// downstream must be a function of (r, folded_theta) only — anything that
-// depends on the wedge index k shows up as a hard line at the wedge
-// boundary. Reinhard-tonemapped inline.
+// radius. The `kaleido()` primitive does the wedge fold safely: the
+// returned position is purely a function of (r, folded_theta), so any
+// downstream computation is automatically wedge-safe (no boundary lines).
+// Reinhard-tonemapped inline.
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let p = aspect_uv(in.uv);
+  let p_in = aspect_uv(in.uv);
+  // Slow drift between beats so the whole figure rotates with the music
+  // instead of standing still. Apply rotation BEFORE folding so the wedge
+  // boundaries rotate too.
+  let pr = rot2(beat_phase() * 0.4) * p_in;
+  let p = kaleido(pr, max(p_segments(), 2.0));
   let rt = polar(p);
   let r = rt.x;
-  // Slow drift between beats so the whole figure rotates with the music
-  // instead of standing still.
-  var theta = rt.y + beat_phase() * 0.4;
-
-  // Fold into one wedge of width TAU/N, mirroring alternate wedges so the
-  // boundary lines up seamlessly.
-  let n = max(p_segments(), 2.0);
-  let wedge = TAU / n;
-  let k = floor((theta + PI) / wedge);
-  theta = (theta + PI) - k * wedge;
-  if ((u32(k) & 1u) == 1u) {
-    theta = wedge - theta;
-  }
+  let theta = rt.y;
 
   // Sample spectrum at radius. Beat punches the radial scale outward so
   // peaks "explode" briefly.

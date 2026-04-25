@@ -1,0 +1,26 @@
+name = "starfield"
+
+# Two-pass HDR feedback. `warp` does a small per-frame radial zoom away
+# from center → previous frame's content stretches outward, turning each
+# spawned star into a multi-frame radial streak. `blit` tonemaps.
+
+[params]
+# Per-frame zoom factor. Tune carefully: too small = no streaks, too large
+# = streaks become radial scratches.
+zoom = 1.02
+# Decay multiplier per frame. Watch the steady-state amplifier 1/(1-decay)
+# — at 0.91 it's ~11×, so per-frame injection should stay well under 0.1
+# average to leave headroom for Reinhard.
+decay = 0.91
+# Star spawn density (cells across the screen).
+density = 90.0
+
+[[passes]]
+shader = "warp.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

@@ -1,0 +1,24 @@
+name = "rings_pop"
+
+# Two-pass HDR feedback. Each beat injects a fresh ring at r≈0; old rings
+# persist in the feedback buffer and drift outward as the warp pass
+# samples a slightly zoomed-out previous frame. `blit` tonemaps to display.
+
+[params]
+# How far each frame the prev image zooms outward (pushes rings out).
+# Audio reactivity adds another ~0.05 on top during loud sections.
+expand = 1.015
+# Decay multiplier per frame.
+decay = 0.93
+# Width of the spawned ring (in radial UV).
+ring_width = 0.025
+
+[[passes]]
+shader = "warp.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

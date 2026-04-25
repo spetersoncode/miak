@@ -1,0 +1,12 @@
+name = "spectrum_bars"
+
+[params]
+# Number of radial bars. Try 32 / 48 / 64.
+bars = 48.0
+# How far from center the bars start (0..1).
+inner_radius = 0.18
+# Maximum bar height as a fraction of the half-screen.
+max_height = 0.55
+
+[[passes]]
+shader = "main.wgsl"

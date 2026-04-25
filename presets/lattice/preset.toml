@@ -1,0 +1,12 @@
+name = "lattice"
+
+[params]
+# Tile period of the lattice in screen-fractions. Smaller = denser grid.
+period = 0.18
+# Base line width (audio dilates this).
+line_width = 0.012
+# Diagonal-line strength relative to axis-aligned.
+diagonals = 0.7
+
+[[passes]]
+shader = "main.wgsl"

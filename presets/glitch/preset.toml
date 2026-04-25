@@ -1,0 +1,24 @@
+name = "glitch"
+
+# Two-pass HDR feedback. `warp` reads the prev frame with per-channel
+# horizontal offsets (RGB shift) plus blocky scanline displacement;
+# transients amplify both. `blit` tonemaps. Deliberately harsh — this is
+# the high-contrast option in the rotation.
+
+[params]
+# Per-channel RGB-shift amplitude in UV units.
+shift_amp = 0.012
+# Decay multiplier per frame.
+decay = 0.82
+# Block-row count for scanline tear.
+rows = 28.0
+
+[[passes]]
+shader = "warp.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

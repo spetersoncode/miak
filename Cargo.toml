@@ -20,3 +20,10 @@ winit = "0.30.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = { version = "0.9.2", features = ["v0_3_77"] }
+
+[dev-dependencies]
+naga = { version = "29.0.1", features = ["wgsl-in"] }
+
+[[example]]
+name = "validate_presets"
+path = "examples/validate_presets.rs"

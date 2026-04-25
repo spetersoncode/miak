@@ -1,0 +1,23 @@
+name = "flow"
+
+# Two-pass HDR feedback. `warp` reads last frame's "main", advects it along
+# a flow field, decays, and injects new bright points where the field
+# diverges. `blit` Reinhard-tonemaps "main" to the display.
+
+[params]
+# Flow field strength (per-frame displacement in UV units).
+flow_speed = 0.0035
+# Decay multiplier per frame. Higher = longer trails. Cap below 1.0.
+decay = 0.94
+# Spawn density (cells per screen). Treble gates which cells light.
+spawn_density = 28.0
+
+[[passes]]
+shader = "warp.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

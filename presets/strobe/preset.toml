@@ -1,0 +1,12 @@
+name = "strobe"
+
+[params]
+# Number of wedges. Try 6 / 8 / 12.
+segments = 8.0
+# How hard the beat strobes the wedges (0..1 cap).
+intensity = 0.9
+# Background floor brightness between strobes.
+floor = 0.06
+
+[[passes]]
+shader = "main.wgsl"
