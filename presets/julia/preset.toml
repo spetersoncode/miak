@@ -2,11 +2,17 @@ name = "julia"
 
 [params]
 # Iteration cap. Higher = more detail near the boundary; clamps in shader.
-iters = 64.0
-# How aggressively bass/mid push the c parameter (in fractal units).
-c_drive = 0.18
-# Beat zoom kick (multiplied into screen scale, so 0.25 = 25% closer on beat).
-beat_zoom = 0.22
+iters = 80.0
+# Audio-driven drift around the current anchor c (in fractal units). Anchors
+# already sit on rich bulb boundaries, so we keep this modest — big drift
+# would push us back into stable, boring regions.
+c_drive = 0.08
+# Beat zoom kick (multiplied into screen scale, so 0.15 ≈ 15% closer on beat).
+beat_zoom = 0.15
+# Seconds spent on each anchor before blending into the next. With 8 anchors
+# this gives a full tour every ~64s — slow enough that each topology change
+# reads as a deliberate event rather than a blur.
+cycle = 8.0
 
 [[passes]]
 shader = "main.wgsl"
