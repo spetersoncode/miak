@@ -1,0 +1,16 @@
+name = "tunnel"
+
+# Two-pass feedback pipeline.
+# `warp` reads last frame's "main", warps it, decays it, injects new
+# audio-driven color, writes to "main".
+# `blit` tone-maps "main" to the display.
+
+[[passes]]
+shader = "warp.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

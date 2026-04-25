@@ -1,0 +1,4 @@
+name = "pulse"
+
+[[passes]]
+shader = "main.wgsl"
