@@ -1,0 +1,12 @@
+name = "hex"
+
+[params]
+# Hex cells across the wider screen axis.
+density = 11.0
+# Edge thickness as a fraction of cell size.
+edge_width = 0.10
+# Hue rotation rate (turns per second).
+hue_rate = 0.06
+
+[[passes]]
+shader = "main.wgsl"

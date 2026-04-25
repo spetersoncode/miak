@@ -1,0 +1,12 @@
+name = "julia"
+
+[params]
+# Iteration cap. Higher = more detail near the boundary; clamps in shader.
+iters = 64.0
+# How aggressively bass/mid push the c parameter (in fractal units).
+c_drive = 0.18
+# Beat zoom kick (multiplied into screen scale, so 0.25 = 25% closer on beat).
+beat_zoom = 0.22
+
+[[passes]]
+shader = "main.wgsl"

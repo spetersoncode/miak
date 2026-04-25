@@ -1,0 +1,23 @@
+name = "fluid"
+
+# Two-pass HDR feedback. `warp` advects the previous frame along an analytic
+# flow field, decays, then deposits color from a few orbiting "ink" sources
+# plus a beat splash. `blit` Reinhard-tonemaps to the display.
+
+[params]
+# Per-frame flow displacement (UV units).
+flow_speed = 0.0050
+# Decay multiplier per frame. Higher = longer trails. Cap below 1.0.
+decay = 0.93
+# Number of orbiting ink sources (clamped 1..6 in shader).
+sources = 3.0
+
+[[passes]]
+shader = "warp.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

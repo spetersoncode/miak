@@ -1,0 +1,12 @@
+name = "horizon"
+
+[params]
+# Grid scroll speed in z (units per second). Beat adds an extra kick.
+scroll = 0.7
+# Beat scroll punch (z units added per unit beat envelope).
+beat_kick = 1.2
+# Sun radius in screen units.
+sun_r = 0.30
+
+[[passes]]
+shader = "main.wgsl"

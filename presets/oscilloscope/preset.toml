@@ -1,0 +1,12 @@
+name = "oscilloscope"
+
+[params]
+# Line glow falloff. Higher = thinner, sharper traces.
+sharpness = 1400.0
+# Base brightness scale per trace; reinhard handles the saturation tail.
+intensity = 1.4
+# Trace-shape morph rate (turns per second on the integer freq ratio).
+morph_rate = 0.04
+
+[[passes]]
+shader = "main.wgsl"

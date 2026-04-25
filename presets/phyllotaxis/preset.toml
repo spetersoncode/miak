@@ -1,0 +1,12 @@
+name = "phyllotaxis"
+
+[params]
+# Outer radius of the spiral.
+radius = 0.46
+# Beat radial kick (multiplied into outer radius on beat).
+beat_kick = 0.18
+# Dot base size as a fraction of radius.
+dot_size = 0.030
+
+[[passes]]
+shader = "main.wgsl"
