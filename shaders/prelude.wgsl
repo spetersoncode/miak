@@ -38,6 +38,9 @@ fn beat() -> f32 { return g.attacks.w; }
 
 // spec(t) samples the log-spaced spectrum at t in [0,1] with manual linear
 // interpolation between bins. t=0 ≈ 20 Hz, t=1 ≈ Nyquist.
+// Return is clamped to [0,1]: shader authors can rely on this contract
+// (e.g. `0.6 + spec(r) * 2.5` has a known upper bound). Raw values can run
+// >1 on dense or peak-heavy material — saturating is the desired behavior.
 fn spec(t: f32) -> f32 {
   let n = 256.0;
   let scaled = clamp(t, 0.0, 1.0) * (n - 1.0);
@@ -46,7 +49,7 @@ fn spec(t: f32) -> f32 {
   let frac = scaled - f32(i0);
   let a = textureLoad(spectrum, i0, 0).r;
   let b = textureLoad(spectrum, i1, 0).r;
-  return mix(a, b, frac);
+  return clamp(mix(a, b, frac), 0.0, 1.0);
 }
 
 struct VsOut {
