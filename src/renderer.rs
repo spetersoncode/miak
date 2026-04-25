@@ -8,7 +8,7 @@ use winit::window::Window;
 
 use crate::buffer::{BUFFER_FORMAT, Buffers};
 use crate::features::{Features, SPECTRUM_BINS};
-use crate::overlay::Overlay;
+use crate::overlay::{Overlay, OverlayState};
 use crate::preset::{LoadedPass, LoadedPreset, list_preset_dirs, load_preset, pick_initial_idx};
 use crate::uniforms::{CompositorUniform, Globals, UserParams};
 
@@ -94,6 +94,16 @@ pub struct Renderer {
     fade_started_at: Option<Instant>,
     fade_duration: Duration,
     has_rendered: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct OverlayUiState {
+    pub show_bands: bool,
+    pub show_spectrum: bool,
+    pub show_help: bool,
+    pub locked: bool,
+    pub auto_advance: Option<Duration>,
+    pub auto_advance_default: Duration,
 }
 
 struct CompiledPass {
@@ -405,7 +415,9 @@ impl Renderer {
             has_rendered: false,
         };
         me.load_current()?;
-        log::info!("keys: ←/→ or P/N cycle, O overlay, S spectrum graph, A auto-advance");
+        log::info!(
+            "keys: ←/→ or N/P cycle, R random, L lock, A auto-advance, ↑/↓ interval, O name, S spectrum, H help"
+        );
         Ok(me)
     }
 
@@ -687,8 +699,7 @@ impl Renderer {
         &mut self,
         f: Features,
         spectrum: &[f32],
-        show_bands: bool,
-        show_spectrum: bool,
+        ov: OverlayUiState,
     ) -> Result<()> {
         let preset_time = self.preset_loaded_at.elapsed().as_secs_f32();
         let globals = Globals::from_features(
@@ -877,15 +888,19 @@ impl Renderer {
             rpass.draw(0..3, 0..1);
         }
 
-        if show_bands || show_spectrum {
-            self.overlay.update(
-                &self.queue,
-                &preset.name,
-                f,
-                self.size,
-                show_bands,
-                show_spectrum,
-            );
+        if ov.show_bands || ov.show_spectrum || ov.show_help {
+            let state = OverlayState {
+                name: &preset.name,
+                features: f,
+                size: self.size,
+                show_bands: ov.show_bands,
+                show_spectrum: ov.show_spectrum,
+                show_help: ov.show_help,
+                locked: ov.locked,
+                auto_advance: ov.auto_advance,
+                auto_advance_default: ov.auto_advance_default,
+            };
+            self.overlay.update(&self.queue, &state);
             self.overlay.render(&mut encoder, &surface_view);
         }
 

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -22,7 +23,7 @@ mod watcher;
 
 use audio::AudioCapture;
 use features::FeatureExtractor;
-use renderer::Renderer;
+use renderer::{OverlayUiState, Renderer};
 use watcher::PresetWatcher;
 
 struct App {
@@ -36,11 +37,23 @@ struct App {
     preset_dir: PathBuf,
     overlay_enabled: bool,
     spectrum_enabled: bool,
+    help_enabled: bool,
+    locked: bool,
     auto_advance: Option<Duration>,
     auto_advance_default: Duration,
     last_change: Instant,
     rng: u64,
+    recent: VecDeque<usize>,
 }
+
+const AUTO_ADVANCE_MIN: Duration = Duration::from_secs(1);
+const AUTO_ADVANCE_MAX: Duration = Duration::from_secs(600);
+const AUTO_ADVANCE_STEP: Duration = Duration::from_secs(1);
+
+// How many recently-shown presets to avoid when picking the next one.
+// Effective cap is min(n - 1, RANDOM_HISTORY), so at least one candidate
+// always remains. With ~14 presets, 4 keeps things fresh without starving.
+const RANDOM_HISTORY: usize = 4;
 
 // Small PCG-style PRNG; we just need cheap, decorrelated indices for shuffle.
 fn rand_next(state: &mut u64) -> u64 {
@@ -50,13 +63,60 @@ fn rand_next(state: &mut u64) -> u64 {
     *state
 }
 
-fn rand_index(state: &mut u64, n: usize, exclude: usize) -> usize {
+// Pick a preset that's not the current one and hasn't been shown recently,
+// then `goto` it. Keeps a rolling history of last RANDOM_HISTORY indices
+// (capped to n-1 so at least one candidate always remains). Returns true
+// iff the renderer was successfully advanced.
+//
+// Free function (rather than a method on App) so both the keyboard `R`
+// handler and the auto-advance tick can call it without colliding with
+// the existing `&mut Renderer` borrow held in the redraw arm.
+fn advance_to_random(
+    rng: &mut u64,
+    recent: &mut VecDeque<usize>,
+    renderer: &mut Renderer,
+    source: &str,
+) -> bool {
+    let n = renderer.preset_count();
     if n <= 1 {
-        return 0;
+        return false;
     }
-    let r = (rand_next(state) >> 33) as usize;
-    let pick = r % (n - 1);
-    if pick >= exclude { pick + 1 } else { pick }
+    let cur = renderer.current_idx();
+    let max_keep = (n - 1).min(RANDOM_HISTORY);
+    while recent.len() > max_keep {
+        recent.pop_front();
+    }
+
+    let mut excluded: Vec<usize> = recent.iter().copied().collect();
+    if !excluded.contains(&cur) {
+        excluded.push(cur);
+    }
+    // If recent + current covers everything, drop oldest until we have room.
+    while excluded.len() >= n {
+        if let Some(removed) = recent.pop_front() {
+            if let Some(pos) = excluded.iter().position(|x| *x == removed) {
+                excluded.swap_remove(pos);
+            }
+        } else {
+            break;
+        }
+    }
+
+    let candidates: Vec<usize> = (0..n).filter(|i| !excluded.contains(i)).collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let r = (rand_next(rng) >> 33) as usize;
+    let next = candidates[r % candidates.len()];
+    if let Err(e) = renderer.goto(next) {
+        log::error!("{source}: {e:#}");
+        return false;
+    }
+    recent.push_back(next);
+    while recent.len() > max_keep {
+        recent.pop_front();
+    }
+    true
 }
 
 impl App {
@@ -103,10 +163,13 @@ impl App {
             preset_dir,
             overlay_enabled,
             spectrum_enabled,
+            help_enabled: false,
+            locked: false,
             auto_advance,
             auto_advance_default,
             last_change: now,
             rng: rng_seed.max(1),
+            recent: VecDeque::with_capacity(RANDOM_HISTORY + 1),
         })
     }
 }
@@ -143,8 +206,26 @@ impl ApplicationHandler for App {
                 match &event.logical_key {
                     Key::Named(NamedKey::ArrowRight) => self.cycle_preset(1),
                     Key::Named(NamedKey::ArrowLeft) => self.cycle_preset(-1),
+                    Key::Named(NamedKey::ArrowUp) => {
+                        self.adjust_interval(AUTO_ADVANCE_STEP.as_secs() as i64);
+                    }
+                    Key::Named(NamedKey::ArrowDown) => {
+                        self.adjust_interval(-(AUTO_ADVANCE_STEP.as_secs() as i64));
+                    }
                     Key::Character(c) if c == "n" || c == "N" => self.cycle_preset(1),
                     Key::Character(c) if c == "p" || c == "P" => self.cycle_preset(-1),
+                    Key::Character(c) if c == "r" || c == "R" => self.random_preset(),
+                    Key::Character(c) if c == "l" || c == "L" => {
+                        self.locked = !self.locked;
+                        if !self.locked {
+                            self.last_change = Instant::now();
+                        }
+                        log::info!("lock {}", if self.locked { "on" } else { "off" });
+                    }
+                    Key::Character(c) if c == "h" || c == "H" || c == "?" => {
+                        self.help_enabled = !self.help_enabled;
+                        log::info!("help {}", if self.help_enabled { "on" } else { "off" });
+                    }
                     Key::Character(c) if c == "o" || c == "O" => {
                         self.overlay_enabled = !self.overlay_enabled;
                         log::info!(
@@ -191,23 +272,22 @@ impl ApplicationHandler for App {
                 }
 
                 if let Some(d) = self.auto_advance
+                    && !self.locked
                     && now - self.last_change >= d
+                    && advance_to_random(&mut self.rng, &mut self.recent, renderer, "auto cycle")
                 {
-                    let n = renderer.preset_count();
-                    let cur = renderer.current_idx();
-                    let next = rand_index(&mut self.rng, n, cur);
-                    if let Err(e) = renderer.goto(next) {
-                        log::error!("auto cycle: {e:#}");
-                    }
                     self.last_change = now;
                 }
 
-                if let Err(e) = renderer.render(
-                    f,
-                    self.features.spectrum(),
-                    self.overlay_enabled,
-                    self.spectrum_enabled,
-                ) {
+                let ov = OverlayUiState {
+                    show_bands: self.overlay_enabled,
+                    show_spectrum: self.spectrum_enabled,
+                    show_help: self.help_enabled,
+                    locked: self.locked,
+                    auto_advance: self.auto_advance,
+                    auto_advance_default: self.auto_advance_default,
+                };
+                if let Err(e) = renderer.render(f, self.features.spectrum(), ov) {
                     log::error!("render: {e:#}");
                 }
                 window.request_redraw();
@@ -227,6 +307,35 @@ impl App {
             return;
         }
         self.last_change = Instant::now();
+    }
+
+    fn random_preset(&mut self) {
+        let App {
+            renderer,
+            rng,
+            recent,
+            last_change,
+            ..
+        } = self;
+        let Some(r) = renderer.as_mut() else { return };
+        if advance_to_random(rng, recent, r, "random") {
+            *last_change = Instant::now();
+        }
+    }
+
+    fn adjust_interval(&mut self, delta_secs: i64) {
+        let cur = self.auto_advance_default.as_secs() as i64;
+        let next = (cur + delta_secs)
+            .clamp(AUTO_ADVANCE_MIN.as_secs() as i64, AUTO_ADVANCE_MAX.as_secs() as i64);
+        let new = Duration::from_secs(next as u64);
+        if new == self.auto_advance_default {
+            return;
+        }
+        self.auto_advance_default = new;
+        if self.auto_advance.is_some() {
+            self.auto_advance = Some(new);
+        }
+        log::info!("interval: {:.1}s", new.as_secs_f32());
     }
 }
 

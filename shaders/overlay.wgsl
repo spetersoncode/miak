@@ -1,13 +1,19 @@
-// Overlay pass: preset name (bottom-left) + audio band bars (top-right) +
-// beat indicator. Drawn with alpha blending on top of the preset's screen output.
+// Overlay pass: preset name (top-left) + audio band bars (top-right) +
+// beat indicator + optional spectrum graph (bottom) + optional help panel
+// (centered). Drawn with alpha blending on top of the preset's screen output.
 
 struct OverlayUniform {
   resolution: vec2<f32>,
   char_count: u32,
-  flags: u32,        // bit 0: draw bands+name overlay, bit 1: draw 256-bin spectrum graph
+  flags: u32,                              // bit 0: name+bars, bit 1: spectrum, bit 2: help
   bands: vec4<f32>,
   attacks: vec4<f32>,
-  text: array<vec4<u32>, 16>,
+  auto_advance_secs: f32,
+  help_lines: u32,
+  help_cols: u32,
+  _pad0: u32,
+  text: array<vec4<u32>, 16>,              // 64 chars, packed
+  help_text: array<vec4<u32>, 120>,        // 12 lines x 40 cols = 480 chars / 4 = 120 vec4u
 };
 
 @group(0) @binding(0) var<uniform> ov: OverlayUniform;
@@ -44,8 +50,24 @@ fn get_char(i: u32) -> u32 {
   return v.w;
 }
 
+fn get_help_char(i: u32) -> u32 {
+  let v = ov.help_text[i / 4u];
+  let comp = i % 4u;
+  if (comp == 0u) { return v.x; }
+  if (comp == 1u) { return v.y; }
+  if (comp == 2u) { return v.z; }
+  return v.w;
+}
+
 fn rect_contains(p: vec2<f32>, r0: vec2<f32>, r1: vec2<f32>) -> bool {
   return p.x >= r0.x && p.x < r1.x && p.y >= r0.y && p.y < r1.y;
+}
+
+fn sample_glyph(cc: u32, gx: u32, gy: u32) -> f32 {
+  if (cc < 32u || cc > 126u) { return 0.0; }
+  if (gx >= 8u || gy >= 8u) { return 0.0; }
+  let tex_y = i32((cc - 32u) * 8u + gy);
+  return textureLoad(font, vec2<i32>(i32(gx), tex_y), 0).r;
 }
 
 @fragment
@@ -57,9 +79,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let cell_h = 8.0 * scale;
   let pad = 14.0;
 
-  // Text region (preset name): bottom-left.
+  // Text region (preset name): top-left.
   let text_w = f32(ov.char_count) * cell_w;
-  let text_y0 = ov.resolution.y - pad - cell_h;
+  let text_y0 = pad;
   let text_x0 = pad;
   let text_box0 = vec2<f32>(text_x0 - 4.0, text_y0 - 4.0);
   let text_box1 = vec2<f32>(text_x0 + text_w + 4.0, text_y0 + cell_h + 4.0);
@@ -80,6 +102,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let show_bands = (ov.flags & 1u) != 0u;
   let show_spectrum = (ov.flags & 2u) != 0u;
+  let show_help = (ov.flags & 4u) != 0u;
 
   // ---- Spectrum graph (drawn first so text/bars paint over it).
   // Bottom strip, full-width, 256 bars matching the audio spectrum bins.
@@ -148,19 +171,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let char_idx = u32(floor(local.x / cell_w));
     if (char_idx < ov.char_count) {
       let cc = get_char(char_idx);
-      if (cc >= 32u && cc <= 126u) {
-        let in_x = local.x - f32(char_idx) * cell_w;
-        let in_y = local.y;
-        let gx = u32(floor(in_x / scale));
-        let gy = u32(floor(in_y / scale));
-        if (gx < 8u && gy < 8u) {
-          let tex_y = i32((cc - 32u) * 8u + gy);
-          let v = textureLoad(font, vec2<i32>(i32(gx), tex_y), 0).r;
-          if (v > 0.5) {
-            out_color = vec3<f32>(1.0);
-            out_alpha = 1.0;
-          }
-        }
+      let in_x = local.x - f32(char_idx) * cell_w;
+      let in_y = local.y;
+      let gx = u32(floor(in_x / scale));
+      let gy = u32(floor(in_y / scale));
+      let v = sample_glyph(cc, gx, gy);
+      if (v > 0.5) {
+        out_color = vec3<f32>(1.0);
+        out_alpha = 1.0;
       }
     }
   }
@@ -208,6 +226,61 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dot_c = mix(vec3<f32>(0.4, 0.0, 0.0), vec3<f32>(1.0, 0.25, 0.25), b);
     out_color = dot_c;
     out_alpha = dot_a;
+  }
+
+  // ---- Help panel (centered modal). Drawn last so it sits on top.
+  if (show_help && ov.help_lines > 0u && ov.help_cols > 0u) {
+    let h_scale = 2.0;
+    let h_cell_w = 8.0 * h_scale;
+    let h_cell_h = 8.0 * h_scale;
+    let h_pad_inner = 18.0;
+    let panel_w = f32(ov.help_cols) * h_cell_w + 2.0 * h_pad_inner;
+    let panel_h = f32(ov.help_lines) * h_cell_h + 2.0 * h_pad_inner;
+    let panel_x0 = floor((ov.resolution.x - panel_w) * 0.5);
+    let panel_y0 = floor((ov.resolution.y - panel_h) * 0.5);
+    let panel_x1 = panel_x0 + panel_w;
+    let panel_y1 = panel_y0 + panel_h;
+    if (rect_contains(px, vec2<f32>(panel_x0, panel_y0), vec2<f32>(panel_x1, panel_y1))) {
+      // Panel background.
+      out_color = vec3<f32>(0.0);
+      out_alpha = 0.78;
+
+      // Border (1px white-ish frame).
+      let on_left = abs(px.x - panel_x0) < 1.0;
+      let on_right = abs(px.x - (panel_x1 - 1.0)) < 1.0;
+      let on_top = abs(px.y - panel_y0) < 1.0;
+      let on_bottom = abs(px.y - (panel_y1 - 1.0)) < 1.0;
+      if (on_left || on_right || on_top || on_bottom) {
+        out_color = vec3<f32>(0.85, 0.85, 0.95);
+        out_alpha = 0.95;
+      }
+
+      // Glyphs.
+      let text_x = panel_x0 + h_pad_inner;
+      let text_y = panel_y0 + h_pad_inner;
+      let local = px - vec2<f32>(text_x, text_y);
+      if (local.x >= 0.0 && local.y >= 0.0) {
+        let line_idx = u32(floor(local.y / h_cell_h));
+        let col_idx = u32(floor(local.x / h_cell_w));
+        if (line_idx < ov.help_lines && col_idx < ov.help_cols) {
+          let cc = get_help_char(line_idx * ov.help_cols + col_idx);
+          let in_x = local.x - f32(col_idx) * h_cell_w;
+          let in_y = local.y - f32(line_idx) * h_cell_h;
+          let gx = u32(floor(in_x / h_scale));
+          let gy = u32(floor(in_y / h_scale));
+          let v = sample_glyph(cc, gx, gy);
+          if (v > 0.5) {
+            // Accent the heading line in a brighter tint.
+            if (line_idx == 0u) {
+              out_color = vec3<f32>(1.0, 0.95, 0.55);
+            } else {
+              out_color = vec3<f32>(1.0);
+            }
+            out_alpha = 1.0;
+          }
+        }
+      }
+    }
   }
 
   return vec4<f32>(out_color, out_alpha);

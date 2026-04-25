@@ -70,12 +70,17 @@ pub struct CompositorUniform {
 }
 
 pub const OVERLAY_TEXT_LEN: usize = 64;
+pub const OVERLAY_HELP_LINES: usize = 12;
+pub const OVERLAY_HELP_COLS: usize = 40;
+pub const OVERLAY_HELP_LEN: usize = OVERLAY_HELP_LINES * OVERLAY_HELP_COLS;
 
 // Overlay-pass uniform: resolution + audio + the preset name as packed u32 codepoints.
 // std140-aligned: vec4 chunks. text[] is 16 vec4<u32> = 64 chars.
-// `flags` bits: 0x1 = draw preset name + band bars + beat dot, 0x2 = draw 256-bin spectrum graph.
+// help_text[] is OVERLAY_HELP_LINES * OVERLAY_HELP_COLS / 4 vec4<u32>; each line is
+// padded to OVERLAY_HELP_COLS chars so the shader can index by (line, col).
 pub const OVERLAY_FLAG_BANDS: u32 = 0x1;
 pub const OVERLAY_FLAG_SPECTRUM: u32 = 0x2;
+pub const OVERLAY_FLAG_HELP: u32 = 0x4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -85,7 +90,12 @@ pub struct OverlayUniform {
     pub flags: u32,
     pub bands: [f32; 4],
     pub attacks: [f32; 4],
+    pub auto_advance_secs: f32,
+    pub help_lines: u32,
+    pub help_cols: u32,
+    pub _pad0: u32,
     pub text: [[u32; 4]; OVERLAY_TEXT_LEN / 4],
+    pub help_text: [[u32; 4]; OVERLAY_HELP_LEN / 4],
 }
 
 impl Default for OverlayUniform {
@@ -96,7 +106,12 @@ impl Default for OverlayUniform {
             flags: 0,
             bands: [0.0; 4],
             attacks: [0.0; 4],
+            auto_advance_secs: 0.0,
+            help_lines: 0,
+            help_cols: 0,
+            _pad0: 0,
             text: [[0; 4]; OVERLAY_TEXT_LEN / 4],
+            help_text: [[0; 4]; OVERLAY_HELP_LEN / 4],
         }
     }
 }
@@ -116,6 +131,22 @@ impl OverlayUniform {
         self.char_count = n as u32;
         for (i, w) in buf.iter().enumerate() {
             self.text[i / 4][i % 4] = *w;
+        }
+    }
+
+    pub fn set_help(&mut self, lines: &[String]) {
+        let mut buf = [0u32; OVERLAY_HELP_LEN];
+        let used_lines = lines.len().min(OVERLAY_HELP_LINES);
+        for (li, line) in lines.iter().take(used_lines).enumerate() {
+            let row = li * OVERLAY_HELP_COLS;
+            for (ci, c) in line.chars().take(OVERLAY_HELP_COLS).enumerate() {
+                buf[row + ci] = c as u32;
+            }
+        }
+        self.help_lines = used_lines as u32;
+        self.help_cols = OVERLAY_HELP_COLS as u32;
+        for (i, w) in buf.iter().enumerate() {
+            self.help_text[i / 4][i % 4] = *w;
         }
     }
 }

@@ -1,5 +1,22 @@
+use std::time::Duration;
+
 use crate::features::Features;
-use crate::uniforms::{OVERLAY_FLAG_BANDS, OVERLAY_FLAG_SPECTRUM, OverlayUniform};
+use crate::uniforms::{
+    OVERLAY_FLAG_BANDS, OVERLAY_FLAG_HELP, OVERLAY_FLAG_SPECTRUM, OverlayUniform,
+};
+
+#[derive(Clone, Copy)]
+pub struct OverlayState<'a> {
+    pub name: &'a str,
+    pub features: Features,
+    pub size: (u32, u32),
+    pub show_bands: bool,
+    pub show_spectrum: bool,
+    pub show_help: bool,
+    pub locked: bool,
+    pub auto_advance: Option<Duration>,
+    pub auto_advance_default: Duration,
+}
 
 const FONT_W: usize = 5;
 const FONT_H: usize = 7;
@@ -173,27 +190,55 @@ impl Overlay {
         }
     }
 
-    pub fn update(
-        &mut self,
-        queue: &wgpu::Queue,
-        name: &str,
-        f: Features,
-        size: (u32, u32),
-        show_bands: bool,
-        show_spectrum: bool,
-    ) {
-        self.uniform.resolution = [size.0 as f32, size.1 as f32];
+    pub fn update(&mut self, queue: &wgpu::Queue, state: &OverlayState) {
+        let f = state.features;
+        self.uniform.resolution = [state.size.0 as f32, state.size.1 as f32];
         self.uniform.bands = [f.bass, f.mid, f.treble, f.level];
         self.uniform.attacks = [f.bass_attack, f.mid_attack, f.treble_attack, f.beat];
         let mut flags = 0u32;
-        if show_bands {
+        if state.show_bands {
             flags |= OVERLAY_FLAG_BANDS;
         }
-        if show_spectrum {
+        if state.show_spectrum {
             flags |= OVERLAY_FLAG_SPECTRUM;
         }
+        if state.show_help {
+            flags |= OVERLAY_FLAG_HELP;
+        }
         self.uniform.flags = flags;
-        self.uniform.set_text(name);
+        self.uniform.auto_advance_secs = state.auto_advance_default.as_secs_f32();
+
+        let label = if state.locked {
+            format!("{}  [LOCKED]", state.name)
+        } else {
+            state.name.to_string()
+        };
+        self.uniform.set_text(&label);
+
+        if state.show_help {
+            let interval = state.auto_advance_default.as_secs_f32();
+            let auto_state = if state.auto_advance.is_some() { "on" } else { "off" };
+            let lock_state = if state.locked { "yes" } else { "no" };
+            let lines: Vec<String> = vec![
+                "MIAK CONTROLS".to_string(),
+                "".to_string(),
+                "  N / P / arrows   next / prev preset".to_string(),
+                "  R                random preset".to_string(),
+                "  L                lock current preset".to_string(),
+                "  A                toggle auto-advance".to_string(),
+                "  UP / DOWN        change interval (1s)".to_string(),
+                "  O                toggle name overlay".to_string(),
+                "  S                toggle spectrum graph".to_string(),
+                "  H or ?           toggle this help".to_string(),
+                "".to_string(),
+                format!(
+                    "  interval: {:>4.1}s   locked: {}   auto: {}",
+                    interval, lock_state, auto_state
+                ),
+            ];
+            self.uniform.set_help(&lines);
+        }
+
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniform));
     }
 

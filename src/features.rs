@@ -34,8 +34,11 @@ pub struct FeatureExtractor {
     fft: Arc<dyn RealToComplex<f32>>,
     in_buf: Vec<f32>,
     out_buf: Vec<Complex<f32>>,
-    spectrum: Vec<f32>,
-    prev_spectrum: Vec<f32>,
+    // Raw per-bin FFT magnitudes (linear frequency, FFT_SIZE/2+1 bins).
+    // Used internally for band power and spectral flux. The renderer-facing
+    // log-spaced/smoothed view is `spectrum_smooth`.
+    fft_mags: Vec<f32>,
+    prev_fft_mags: Vec<f32>,
     bass: f32,
     mid: f32,
     treble: f32,
@@ -89,8 +92,8 @@ impl FeatureExtractor {
             fft,
             in_buf,
             out_buf,
-            spectrum: vec![0.0; nbins],
-            prev_spectrum: vec![0.0; nbins],
+            fft_mags: vec![0.0; nbins],
+            prev_fft_mags: vec![0.0; nbins],
             bass: 0.0,
             mid: 0.0,
             treble: 0.0,
@@ -132,9 +135,9 @@ impl FeatureExtractor {
             self.in_buf[i] = *s * self.hann[i];
         }
         let _ = self.fft.process(&mut self.in_buf, &mut self.out_buf);
-        std::mem::swap(&mut self.spectrum, &mut self.prev_spectrum);
+        std::mem::swap(&mut self.fft_mags, &mut self.prev_fft_mags);
         for (i, c) in self.out_buf.iter().enumerate() {
-            self.spectrum[i] = c.norm() / FFT_SIZE as f32;
+            self.fft_mags[i] = c.norm() / FFT_SIZE as f32;
         }
 
         let bin_hz = self.sample_rate as f32 / FFT_SIZE as f32;
@@ -152,9 +155,9 @@ impl FeatureExtractor {
         // Per-band gains compensate for music's natural 1/f-ish energy distribution,
         // not just band width. Tuned for PipeWire-monitor-level signal (full digital
         // amplitude); cpal mic-level input will be quieter than expected.
-        let bass_raw = (band(&self.spectrum, 20.0, 200.0) * 6.0).min(2.0);
-        let mid_raw = (band(&self.spectrum, 200.0, 2000.0) * 10.0).min(2.0);
-        let treble_raw = (band(&self.spectrum, 2000.0, 8000.0) * 20.0).min(2.0);
+        let bass_raw = (band(&self.fft_mags, 20.0, 200.0) * 6.0).min(2.0);
+        let mid_raw = (band(&self.fft_mags, 200.0, 2000.0) * 10.0).min(2.0);
+        let treble_raw = (band(&self.fft_mags, 2000.0, 8000.0) * 20.0).min(2.0);
 
         let attack = 1.0 - (-dt / 0.04).exp();
         let release = 1.0 - (-dt / 0.18).exp();
@@ -164,17 +167,17 @@ impl FeatureExtractor {
 
         // Log-spaced spectrum: aggregate FFT bins into SPECTRUM_BINS buckets,
         // smooth per-bucket with the same envelope shape as the bands.
-        let max_fft_bin = self.spectrum.len().saturating_sub(1);
+        let max_fft_bin = self.fft_mags.len().saturating_sub(1);
         for i in 0..SPECTRUM_BINS {
             let lo_hz = self.log_bin_edges[i];
             let hi_hz = self.log_bin_edges[i + 1];
             let lo = ((lo_hz / bin_hz).floor() as usize).min(max_fft_bin);
             let hi = ((hi_hz / bin_hz).ceil() as usize).min(max_fft_bin);
             let raw = if hi > lo {
-                let s: f32 = self.spectrum[lo..=hi].iter().map(|x| x * x).sum();
+                let s: f32 = self.fft_mags[lo..=hi].iter().map(|x| x * x).sum();
                 (s / (hi - lo + 1) as f32).sqrt()
             } else {
-                self.spectrum[lo]
+                self.fft_mags[lo]
             } * SPECTRUM_GAIN;
             smooth(&mut self.spectrum_smooth[i], raw, attack, release);
         }
@@ -190,9 +193,9 @@ impl FeatureExtractor {
         let level_out = (self.level * 2.5).min(1.0);
 
         let flux: f32 = self
-            .spectrum
+            .fft_mags
             .iter()
-            .zip(self.prev_spectrum.iter())
+            .zip(self.prev_fft_mags.iter())
             .map(|(c, p)| (c - p).max(0.0))
             .sum();
         self.flux_history.pop_front();
