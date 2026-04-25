@@ -3,8 +3,8 @@ use bytemuck::{Pod, Zeroable};
 use crate::features::Features;
 
 // Wire format shared with every WGSL preset (see shaders/prelude.wgsl).
-// Layout matches WGSL uniform rules: vec2 + 2*f32 (offsets 0/8/12), then two vec4s
-// at 16-aligned offsets 16 and 32. Total 48 bytes.
+// Layout matches WGSL uniform rules: vec2 + 2*f32 (offsets 0/8/12), then three vec4s
+// at 16-aligned offsets 16, 32, 48. Total 64 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
 pub struct Globals {
@@ -15,16 +15,19 @@ pub struct Globals {
     pub bands: [f32; 4],
     /// x=bass_attack, y=mid_attack, z=treble_attack, w=beat (fast envelopes + beat pulse)
     pub attacks: [f32; 4],
+    /// x=preset_time, y=beat_phase, z=bpm, w=spectral_centroid
+    pub extras: [f32; 4],
 }
 
 impl Globals {
-    pub fn from_features(f: Features, resolution: [f32; 2]) -> Self {
+    pub fn from_features(f: Features, resolution: [f32; 2], preset_time: f32) -> Self {
         Self {
             resolution,
             time: f.time,
             dt: f.dt,
             bands: [f.bass, f.mid, f.treble, f.level],
             attacks: [f.bass_attack, f.mid_attack, f.treble_attack, f.beat],
+            extras: [preset_time, f.beat_phase, f.bpm, f.centroid],
         }
     }
 }
@@ -55,6 +58,15 @@ impl UserParams {
         }
         out
     }
+}
+
+// Compositor uniform: a single mix factor in 0..1, padded to a vec4 for
+// std140 alignment. mix=1 → fully show curr (no fade), 0 → fully prev.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+pub struct CompositorUniform {
+    pub mix: f32,
+    pub _pad: [f32; 3],
 }
 
 pub const OVERLAY_TEXT_LEN: usize = 64;

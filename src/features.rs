@@ -20,6 +20,12 @@ pub struct Features {
     pub treble_attack: f32,
     pub level: f32,
     pub beat: f32,
+    /// 0..1, fraction of current beat elapsed; resets to 0 on each onset.
+    pub beat_phase: f32,
+    /// Smoothed tempo estimate, clamped to 50..200; defaults to 120 before lock.
+    pub bpm: f32,
+    /// 0..1, log-spectrum centroid; 0 = bass-heavy, 1 = treble-heavy.
+    pub centroid: f32,
 }
 
 pub struct FeatureExtractor {
@@ -43,6 +49,15 @@ pub struct FeatureExtractor {
     log_acc: f32,
     spectrum_smooth: Vec<f32>,
     log_bin_edges: Vec<f32>,
+    // Tempo tracking. We rising-edge-detect onsets, store the timestamps of
+    // the recent ones, and take the median inter-onset interval as the BPM
+    // estimate. The estimate is then EMA-smoothed so a single misfire from
+    // the flux detector doesn't snap the phase.
+    prev_above_threshold: bool,
+    last_onset_time: f32,
+    onset_times: VecDeque<f32>,
+    bpm: f32,
+    centroid: f32,
 }
 
 impl FeatureExtractor {
@@ -89,6 +104,11 @@ impl FeatureExtractor {
             log_acc: 0.0,
             spectrum_smooth: vec![0.0; SPECTRUM_BINS],
             log_bin_edges,
+            prev_above_threshold: false,
+            last_onset_time: 0.0,
+            onset_times: VecDeque::with_capacity(16),
+            bpm: 120.0,
+            centroid: 0.5,
         }
     }
 
@@ -188,11 +208,57 @@ impl FeatureExtractor {
         // Adaptive threshold (mean + 2.5σ) catches spectral spikes that exceed the
         // recent ~1.5s baseline; absolute floor guards against firing on silence.
         let threshold = (mean + std * 2.5).max(0.05);
-        if flux > threshold {
+        let above = flux > threshold;
+        // Rising-edge detection: emit one onset per burst, not per frame
+        // that flux stays above threshold. The decaying `beat` envelope
+        // still pulses every frame above threshold for visual feedback.
+        if above && !self.prev_above_threshold {
+            // Reject onsets that fire within 250ms of the previous one —
+            // anything faster than 240 BPM is almost certainly a double-trigger
+            // on the same transient and would corrupt the BPM median.
+            if time - self.last_onset_time > 0.25 {
+                self.last_onset_time = time;
+                if self.onset_times.len() == 16 {
+                    self.onset_times.pop_front();
+                }
+                self.onset_times.push_back(time);
+                self.update_bpm();
+            }
+        }
+        self.prev_above_threshold = above;
+        if above {
             self.beat = 1.0;
         } else {
             self.beat *= (-dt / 0.15).exp();
         }
+
+        // Beat phase: time since last onset / expected period. Wraps mod 1.
+        // If the BPM estimate is wrong by 2x the phase still oscillates at a
+        // consistent rate; each new onset re-pins it to 0.
+        let period = (60.0 / self.bpm).max(0.1);
+        let beat_phase = if self.last_onset_time > 0.0 {
+            (((time - self.last_onset_time) / period) % 1.0).max(0.0)
+        } else {
+            0.0
+        };
+
+        // Spectral centroid on the smoothed log spectrum: ∑ v·(i/(N-1)) / ∑ v.
+        // Already in [0,1]: 0 = all energy in bin 0 (≈20 Hz), 1 = all in the
+        // top bin (≈Nyquist). Defaults to 0.5 when silent so it doesn't snap
+        // to 0 between tracks.
+        let total: f32 = self.spectrum_smooth.iter().sum();
+        let centroid_raw = if total > 1e-4 {
+            let weighted: f32 = self
+                .spectrum_smooth
+                .iter()
+                .enumerate()
+                .map(|(i, v)| v * (i as f32 / (SPECTRUM_BINS - 1) as f32))
+                .sum();
+            weighted / total
+        } else {
+            0.5
+        };
+        self.centroid = self.centroid * 0.85 + centroid_raw * 0.15;
 
         let out = Features {
             time,
@@ -205,6 +271,9 @@ impl FeatureExtractor {
             treble_attack: self.treble_fast.min(1.0),
             level: level_out,
             beat: self.beat,
+            beat_phase,
+            bpm: self.bpm,
+            centroid: self.centroid.clamp(0.0, 1.0),
         };
 
         self.log_acc += dt;
@@ -218,12 +287,14 @@ impl FeatureExtractor {
             let pct = |p: f32| sorted[((n - 1) as f32 * p) as usize];
             log::info!(
                 "audio: bass={:.2} mid={:.2} treble={:.2} level={:.2} beat={:.2} \
-                 spec[p50={:.2} p95={:.2} p99={:.2} max={:.2}]",
+                 bpm={:.0} cent={:.2} spec[p50={:.2} p95={:.2} p99={:.2} max={:.2}]",
                 out.bass,
                 out.mid,
                 out.treble,
                 out.level,
                 out.beat,
+                out.bpm,
+                out.centroid,
                 pct(0.5),
                 pct(0.95),
                 pct(0.99),
@@ -232,6 +303,31 @@ impl FeatureExtractor {
         }
 
         out
+    }
+
+    fn update_bpm(&mut self) {
+        // Need at least three onsets to have two intervals; below that, leave
+        // the default in place rather than swing wildly off a single sample.
+        if self.onset_times.len() < 3 {
+            return;
+        }
+        let mut intervals: Vec<f32> = self
+            .onset_times
+            .iter()
+            .zip(self.onset_times.iter().skip(1))
+            .map(|(a, b)| b - a)
+            // Keep only intervals consistent with 50..200 BPM. A snare hit
+            // landing between kick beats produces a half-period interval —
+            // rejecting it stops the median from collapsing to 2x the true tempo.
+            .filter(|&i| (0.30..=1.20).contains(&i))
+            .collect();
+        if intervals.len() < 2 {
+            return;
+        }
+        intervals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = intervals[intervals.len() / 2];
+        let new_bpm = (60.0 / median).clamp(50.0, 200.0);
+        self.bpm = self.bpm * 0.7 + new_bpm * 0.3;
     }
 }
 

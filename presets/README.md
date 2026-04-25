@@ -3,10 +3,43 @@
 Practical lessons from auditing the starter presets. Read this before writing
 a new one — most of these came from fixing visible artifacts.
 
+## What the prelude gives you
+
+`shaders/prelude.wgsl` is auto-prepended to every preset shader. Don't
+redeclare `Globals`, `g`, `spectrum`, the vertex shader, or any of the
+primitives below — just call them.
+
+**Audio:** `bass()` / `mid()` / `treble()` / `level()` (slow, ~180 ms release),
+`bass_attack()` / `mid_attack()` / `treble_attack()` / `beat()` (fast, ~50 ms),
+`spec(t)` (256-bin log spectrum sample, t in [0,1], clamped to [0,1]),
+`centroid()` ("audio brightness", 0=bass-heavy, 1=treble-heavy),
+`beat_phase()` (0→1 between detected beats, snaps to 0 on each onset),
+`bpm()` (smoothed tempo estimate, defaults 120).
+
+**Time:** `g.time` is wall-clock — keeps running across preset switches.
+`preset_time()` resets to 0 on every load — use it for any animation that
+should start at a clean phase, especially under auto-advance.
+
+**Coords:** `aspect_uv(in.uv)` for centered, aspect-corrected (use this for
+anything radial). `polar(p) → (r, theta)`. `rot2(theta)` for a rotation
+matrix.
+
+**Color:** `palette(t)` is the IQ cosine palette with the safe d=(0, 0.33,
+0.67) default. `palette_v(t, v)` modulates by brightness. `reinhard(c)` rolls
+peaks off so a peaky `body + glow` doesn't clip to white on the sRGB
+framebuffer. Constants `PI` and `TAU` are predefined.
+
+**Patterns:** `sparks(uv, n, gate)` is the coarse-grid Gaussian sparkle (3×3
+neighborhood — no square clipping). `value_noise2(p)` and `fbm2(p)` for
+smooth procedural noise. `hash21(p)` for raw 2D→1D hashes.
+
+**SDFs:** `sdf_circle`, `sdf_ring`, `sdf_segment`. Combine with `smoothstep`
+for soft edges.
+
 ## Avoid quantized / pixel-grid patterns
 
-- **Don't** use `hash2(floor(uv * N))` for flow fields. The `floor` quantizes
-  the noise into visible 1/N-screen cells with hard boundaries.
+- **Don't** use `hash21(floor(uv * N))` for flow fields. The `floor` quantizes
+  into visible 1/N-screen cells with hard boundaries.
 - **Don't** use `sin(uv.x * N) * sin(uv.y * N)` as a sparkle/grid pattern at
   high N. Once `N` approaches the fragment frequency it moirés.
 - **Do** use sums of out-of-phase trig for smooth flow fields:
@@ -15,17 +48,15 @@ a new one — most of these came from fixing visible artifacts.
   let b = cos(p.x + t * 0.17) + 0.5 * cos(p.x * 2.7 + t * 0.11);
   let dir = normalize(vec2<f32>(a, b));
   ```
-- **Do** use the soft-Gaussian sparks pattern for dotted/sparkle effects (see
-  Reusable primitives below).
+- **Do** use `sparks(uv, n, gate)` for dotted/sparkle effects.
 
 ## Mind the dynamic range
 
 - Direct-to-`screen` presets write into an sRGB framebuffer that clips at 1.0.
-  If your `v = body + glow + ...` peaks above 1, use an inline Reinhard
-  tonemap so peaks roll off instead of going white:
+  If your `v = body + glow + ...` peaks above 1, wrap your final color in
+  `reinhard(...)` so peaks roll off instead of going white:
   ```wgsl
-  let raw = palette(hue, v);
-  let mapped = raw / (vec3<f32>(1.0) + raw);
+  return vec4<f32>(reinhard(palette_v(hue, v)), 1.0);
   ```
 - Two-pass presets with an HDR feedback buffer (`Rgba16Float`) and a Reinhard
   blit pass already get this for free — see `tunnel/blit.wgsl`.
@@ -50,62 +81,27 @@ a new one — most of these came from fixing visible artifacts.
 - Mixing the two unintentionally makes a plasma feel like a kaleidoscope.
   Pick one mode per preset and commit.
 
-## Color palettes (Iñigo Quílez cosine palette)
+## Picking the right audio driver
 
-```wgsl
-fn palette(t: f32) -> vec3<f32> {
-  let a = vec3<f32>(0.5, 0.5, 0.5);
-  let b = vec3<f32>(0.5, 0.5, 0.5);
-  let c = vec3<f32>(1.0, 1.0, 1.0);
-  let d = vec3<f32>(0.0, 0.33, 0.67);  // <-- the important knob
-  return a + b * cos(6.2831 * (c * t + d));
-}
-```
+- `bass()` / `mid()` / `treble()` for sustained energy (slow, smooth).
+- `*_attack()` / `beat()` for transients and punches (fast, peaky).
+- `spec(r)` only when you want frequency content varying *across the image*
+  (radial spectrum bars, wedge banding) — not as a generic loudness driver.
+- `centroid()` for "what color does the music sound like" — perfect hue/tint
+  driver, far more stable than `treble()` alone.
+- `beat_phase()` for sustained beat-synced motion: rotation that completes
+  one cycle per beat, hue cycles locked to bars, etc. `sin(TAU *
+  beat_phase())` is the canonical one-bar oscillator.
+- `preset_time()` for any animation phase. Using `g.time` makes the first
+  second of every preset land at a random phase under auto-advance.
 
-- `d = (0.0, 0.33, 0.67)` — three channels 120° out of phase. Vivid hue
-  sweep, the safe default.
-- `d = (0.0, 0.10, 0.20)` — channels nearly in phase. Sweeps brightness more
-  than hue; result looks washed out. Avoid unless you specifically want a
-  monochrome breathing palette.
-- See https://iquilezles.org/articles/palettes/ for tuning intuition.
-
-## Reusable primitives
-
-### Soft Gaussian sparks
-
-Coarse grid with per-cell hashed gating; sums a 3×3 neighborhood so blobs
-cross cell edges cleanly (no square clipping). Drop-in for any "sparkle"
-that used to be a pixel-grid checkerboard.
-
-```wgsl
-fn cell_hash(c: vec2<f32>) -> f32 {
-  return fract(sin(dot(c, vec2<f32>(127.1, 311.7))) * 43758.5453);
-}
-
-let grid_n = 24.0;            // coarser = bigger, sparser dots
-let base = floor(uv * grid_n);
-var spark = 0.0;
-for (var dy = -1; dy <= 1; dy = dy + 1) {
-  for (var dx = -1; dx <= 1; dx = dx + 1) {
-    let cv  = base + vec2<f32>(f32(dx), f32(dy));
-    let cuv = (cv + vec2<f32>(0.5)) / grid_n;
-    let h   = cell_hash(cv);
-    let gate    = step(0.82, h);                                 // ~18% of cells light
-    let twinkle = 0.5 + 0.5 * sin(t * (4.0 + h * 7.0) + h * 31.4);
-    let d    = (uv - cuv) * grid_n;
-    let blob = exp(-dot(d, d) * 6.0);                            // Gaussian falloff
-    spark = spark + blob * gate * twinkle;
-  }
-}
-```
-
-### Drifting feature radii
+## Drifting feature radii
 
 Lock a feature like a ring to a slowly-moving radius rather than a fixed
 constant — pure constants make the eye notice the static structure.
 
 ```wgsl
-let r0 = 0.20 + 0.06 * sin(g.time * 0.4 + bass() * 1.2);
+let r0 = 0.20 + 0.06 * sin(preset_time() * 0.4 + bass() * 1.2);
 let arc = exp(-(r - r0) * (r - r0) * 64.0);
 ```
 
@@ -126,5 +122,6 @@ let arc = exp(-(r - r0) * (r - r0) * 64.0);
 - Per-preset float knobs go under `[params]` in `preset.toml` (max 16) and
   are surfaced as `p_<name>()` accessors. Keep names short; they're
   sanitized to `[a-z0-9_]`.
-- The shader prelude (`shaders/prelude.wgsl`) is auto-prepended; don't
-  redeclare `Globals`, `g`, `spectrum`, or the vertex shader.
+- "screen" is a logical output — every preset's screen pass is routed
+  through the compositor, which crossfades from the previous preset's last
+  frame on switch. You don't need to do anything; the fade is automatic.
