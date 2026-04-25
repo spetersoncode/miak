@@ -56,3 +56,54 @@ impl UserParams {
         out
     }
 }
+
+pub const OVERLAY_TEXT_LEN: usize = 64;
+
+// Overlay-pass uniform: resolution + audio + the preset name as packed u32 codepoints.
+// std140-aligned: vec4 chunks. text[] is 16 vec4<u32> = 64 chars.
+// `flags` bits: 0x1 = draw preset name + band bars + beat dot, 0x2 = draw 256-bin spectrum graph.
+pub const OVERLAY_FLAG_BANDS: u32 = 0x1;
+pub const OVERLAY_FLAG_SPECTRUM: u32 = 0x2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct OverlayUniform {
+    pub resolution: [f32; 2],
+    pub char_count: u32,
+    pub flags: u32,
+    pub bands: [f32; 4],
+    pub attacks: [f32; 4],
+    pub text: [[u32; 4]; OVERLAY_TEXT_LEN / 4],
+}
+
+impl Default for OverlayUniform {
+    fn default() -> Self {
+        Self {
+            resolution: [0.0, 0.0],
+            char_count: 0,
+            flags: 0,
+            bands: [0.0; 4],
+            attacks: [0.0; 4],
+            text: [[0; 4]; OVERLAY_TEXT_LEN / 4],
+        }
+    }
+}
+
+impl OverlayUniform {
+    pub fn set_text(&mut self, s: &str) {
+        let mut buf = [0u32; OVERLAY_TEXT_LEN];
+        let mut n = 0;
+        for c in s.chars() {
+            if n >= OVERLAY_TEXT_LEN {
+                break;
+            }
+            // Outside printable ASCII renders blank in the overlay shader.
+            buf[n] = c as u32;
+            n += 1;
+        }
+        self.char_count = n as u32;
+        for (i, w) in buf.iter().enumerate() {
+            self.text[i / 4][i % 4] = *w;
+        }
+    }
+}

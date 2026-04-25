@@ -210,9 +210,24 @@ impl FeatureExtractor {
         self.log_acc += dt;
         if self.log_acc >= 1.0 {
             self.log_acc = 0.0;
+            // Sort a copy of the smoothed spectrum to read percentiles. 256 floats —
+            // negligible cost at 1 Hz, and keeps the hot path allocation-free.
+            let mut sorted = self.spectrum_smooth.clone();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = sorted.len();
+            let pct = |p: f32| sorted[((n - 1) as f32 * p) as usize];
             log::info!(
-                "audio: bass={:.2} mid={:.2} treble={:.2} level={:.2} beat={:.2}",
-                out.bass, out.mid, out.treble, out.level, out.beat,
+                "audio: bass={:.2} mid={:.2} treble={:.2} level={:.2} beat={:.2} \
+                 spec[p50={:.2} p95={:.2} p99={:.2} max={:.2}]",
+                out.bass,
+                out.mid,
+                out.treble,
+                out.level,
+                out.beat,
+                pct(0.5),
+                pct(0.95),
+                pct(0.99),
+                sorted[n - 1],
             );
         }
 

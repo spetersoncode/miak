@@ -7,6 +7,7 @@ use winit::window::Window;
 
 use crate::buffer::{BUFFER_FORMAT, Buffers};
 use crate::features::{Features, SPECTRUM_BINS};
+use crate::overlay::Overlay;
 use crate::preset::{LoadedPass, LoadedPreset, list_preset_dirs, load_preset, pick_initial_idx};
 use crate::uniforms::{Globals, UserParams};
 
@@ -30,6 +31,7 @@ pub struct Renderer {
     linear_sampler: wgpu::Sampler,
 
     buffers: Buffers,
+    overlay: Overlay,
     preset: Option<CompiledPreset>,
     preset_paths: Vec<PathBuf>,
     current_idx: usize,
@@ -195,6 +197,8 @@ impl Renderer {
 
         let buffers = Buffers::new(size);
 
+        let overlay = Overlay::new(&device, &queue, config.format, &spectrum_view);
+
         let preset_paths = list_preset_dirs(preset_dir)?;
         if preset_paths.is_empty() {
             return Err(anyhow!("no presets in {}", preset_dir.display()));
@@ -214,12 +218,13 @@ impl Renderer {
             spectrum_tex,
             linear_sampler,
             buffers,
+            overlay,
             preset: None,
             preset_paths,
             current_idx,
         };
         me.load_current()?;
-        log::info!("keys: ←/→ or P/N to cycle presets");
+        log::info!("keys: ←/→ or P/N cycle, O overlay, S spectrum graph, A auto-advance");
         Ok(me)
     }
 
@@ -248,13 +253,28 @@ impl Renderer {
             return Err(anyhow!("no presets"));
         }
         let new_idx = (self.current_idx as i32 + delta).rem_euclid(n) as usize;
+        self.goto(new_idx)
+    }
+
+    pub fn goto(&mut self, idx: usize) -> Result<()> {
+        if idx >= self.preset_paths.len() {
+            return Err(anyhow!("preset index {idx} out of range"));
+        }
         let prev_idx = self.current_idx;
-        self.current_idx = new_idx;
+        self.current_idx = idx;
         if let Err(e) = self.load_current() {
             self.current_idx = prev_idx;
             return Err(e);
         }
         Ok(())
+    }
+
+    pub fn preset_count(&self) -> usize {
+        self.preset_paths.len()
+    }
+
+    pub fn current_idx(&self) -> usize {
+        self.current_idx
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
@@ -397,7 +417,13 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, f: Features, spectrum: &[f32]) -> Result<()> {
+    pub fn render(
+        &mut self,
+        f: Features,
+        spectrum: &[f32],
+        show_bands: bool,
+        show_spectrum: bool,
+    ) -> Result<()> {
         let globals = Globals::from_features(f, [self.size.0 as f32, self.size.1 as f32]);
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -529,6 +555,18 @@ impl Renderer {
             if pass.output != "screen" {
                 self.buffers.flip(&pass.output);
             }
+        }
+
+        if show_bands || show_spectrum {
+            self.overlay.update(
+                &self.queue,
+                &preset.name,
+                f,
+                self.size,
+                show_bands,
+                show_spectrum,
+            );
+            self.overlay.render(&mut encoder, &surface_view);
         }
 
         self.queue.submit(Some(encoder.finish()));
