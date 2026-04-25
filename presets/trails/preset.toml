@@ -1,0 +1,24 @@
+name = "trails"
+
+# Two-pass feedback pipeline.
+# `accum` reads its previous frame, advects via a flow field driven by mid_attack,
+# decays, and injects sparks at positions where the spectrum is hottest.
+# `blit` Reinhard-tonemaps to screen.
+
+[params]
+# Per-frame multiplicative decay. 0.97 = long ghostly trails, 0.85 = punchy.
+decay = 0.94
+# How far the flow field can push pixels per frame.
+flow_strength = 0.012
+# Spectrum threshold above which a pixel emits a spark.
+spark_threshold = 0.55
+
+[[passes]]
+shader = "accum.wgsl"
+output = "main"
+inputs = ["main"]
+
+[[passes]]
+shader = "blit.wgsl"
+output = "screen"
+inputs = ["main"]

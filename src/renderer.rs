@@ -6,9 +6,11 @@ use anyhow::{Result, anyhow};
 use winit::window::Window;
 
 use crate::buffer::{BUFFER_FORMAT, Buffers};
-use crate::features::Features;
+use crate::features::{Features, SPECTRUM_BINS};
 use crate::preset::{LoadedPass, LoadedPreset, list_preset_dirs, load_preset, pick_initial_idx};
-use crate::uniforms::Globals;
+use crate::uniforms::{Globals, UserParams};
+
+const SPECTRUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -20,6 +22,10 @@ pub struct Renderer {
     globals_buf: wgpu::Buffer,
     globals_bgl: wgpu::BindGroupLayout,
     globals_bg: wgpu::BindGroup,
+
+    params_buf: wgpu::Buffer,
+
+    spectrum_tex: wgpu::Texture,
 
     linear_sampler: wgpu::Sampler,
 
@@ -97,25 +103,83 @@ impl Renderer {
 
         let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bgl-globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D1,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("user-params"),
+            size: std::mem::size_of::<UserParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let spectrum_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("spectrum"),
+            size: wgpu::Extent3d {
+                width: SPECTRUM_BINS as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D1,
+            format: SPECTRUM_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let spectrum_view = spectrum_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D1),
+            ..Default::default()
         });
 
         let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bg-globals"),
             layout: &globals_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&spectrum_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params_buf.as_entire_binding(),
+                },
+            ],
         });
 
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -146,6 +210,8 @@ impl Renderer {
             globals_buf,
             globals_bgl,
             globals_bg,
+            params_buf,
+            spectrum_tex,
             linear_sampler,
             buffers,
             preset: None,
@@ -160,7 +226,10 @@ impl Renderer {
     fn load_current(&mut self) -> Result<()> {
         let path = &self.preset_paths[self.current_idx];
         let loaded = load_preset(path)?;
+        let params = UserParams::from_slice(&loaded.params);
         let compiled = self.compile_preset(loaded)?;
+        self.queue
+            .write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         log::info!(
             "preset [{}/{}]: {} ({} pass{})",
             self.current_idx + 1,
@@ -328,10 +397,31 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, f: Features) -> Result<()> {
+    pub fn render(&mut self, f: Features, spectrum: &[f32]) -> Result<()> {
         let globals = Globals::from_features(f, [self.size.0 as f32, self.size.1 as f32]);
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
+
+        debug_assert_eq!(spectrum.len(), SPECTRUM_BINS);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.spectrum_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(spectrum),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((SPECTRUM_BINS * std::mem::size_of::<f32>()) as u32),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: SPECTRUM_BINS as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
 
         let Some(preset) = self.preset.as_ref() else {
             return Ok(());

@@ -10,6 +10,8 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 mod audio;
+#[cfg(target_os = "linux")]
+mod audio_pipewire;
 mod buffer;
 mod features;
 mod preset;
@@ -109,7 +111,7 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                if let Err(e) = renderer.render(f) {
+                if let Err(e) = renderer.render(f, self.features.spectrum()) {
                     log::error!("render: {e:#}");
                 }
                 window.request_redraw();

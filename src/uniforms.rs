@@ -28,3 +28,31 @@ impl Globals {
         }
     }
 }
+
+pub const MAX_USER_PARAMS: usize = 16;
+
+// Per-preset float knobs declared in preset.toml [params]. Packed into 4
+// vec4s (64 bytes) for std140-friendly layout. Unused slots are zero.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct UserParams {
+    pub values: [[f32; 4]; 4],
+}
+
+impl Default for UserParams {
+    fn default() -> Self {
+        Self {
+            values: [[0.0; 4]; 4],
+        }
+    }
+}
+
+impl UserParams {
+    pub fn from_slice(vals: &[f32]) -> Self {
+        let mut out = Self::default();
+        for (i, v) in vals.iter().take(MAX_USER_PARAMS).enumerate() {
+            out.values[i / 4][i % 4] = *v;
+        }
+        out
+    }
+}

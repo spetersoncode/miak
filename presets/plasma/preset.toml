@@ -1,0 +1,10 @@
+name = "plasma"
+
+[params]
+# Sine wave density across the screen. Higher = tighter swirls.
+density = 6.0
+# How strongly bass shifts the color palette phase.
+hue_drive = 0.55
+
+[[passes]]
+shader = "main.wgsl"

@@ -1,13 +1,20 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
+
+use crate::uniforms::MAX_USER_PARAMS;
 
 #[derive(Debug, Deserialize)]
 pub struct PresetManifest {
     pub name: String,
     #[serde(default)]
     pub passes: Vec<PassDef>,
+    /// Named float knobs, alphabetical order = packed slot order.
+    /// Surfaced as `p_<name>()` accessors in WGSL when non-empty.
+    #[serde(default)]
+    pub params: BTreeMap<String, f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,6 +35,7 @@ fn default_output() -> String {
 pub struct LoadedPreset {
     pub name: String,
     pub passes: Vec<LoadedPass>,
+    pub params: [f32; MAX_USER_PARAMS],
 }
 
 pub struct LoadedPass {
@@ -44,13 +52,37 @@ pub fn load_preset(dir: &Path) -> Result<LoadedPreset> {
     let txt = std::fs::read_to_string(&manifest_path)
         .with_context(|| format!("read {}", manifest_path.display()))?;
     let manifest: PresetManifest = toml::from_str(&txt).context("parse preset.toml")?;
+
+    if manifest.params.len() > MAX_USER_PARAMS {
+        return Err(anyhow!(
+            "preset {} has {} params, max is {}",
+            manifest.name,
+            manifest.params.len(),
+            MAX_USER_PARAMS
+        ));
+    }
+
+    let mut params = [0.0_f32; MAX_USER_PARAMS];
+    let mut params_header = String::new();
+    if !manifest.params.is_empty() {
+        for (i, (name, val)) in manifest.params.iter().enumerate() {
+            params[i] = *val;
+            let slot = i / 4;
+            let comp = ["x", "y", "z", "w"][i % 4];
+            params_header.push_str(&format!(
+                "fn p_{ident}() -> f32 {{ return user_params.values[{slot}].{comp}; }}\n",
+                ident = sanitize(name),
+            ));
+        }
+    }
+
     let mut passes = Vec::new();
     for p in &manifest.passes {
         let shader_path = dir.join(&p.shader);
         let user = std::fs::read_to_string(&shader_path)
             .with_context(|| format!("read {}", shader_path.display()))?;
         let inputs_header = generate_inputs_header(&p.inputs);
-        let source = format!("{PRELUDE}\n{inputs_header}\n{user}");
+        let source = format!("{PRELUDE}\n{inputs_header}\n{params_header}\n{user}");
         let entry = p.entry.clone().unwrap_or_else(|| "fs_main".into());
         passes.push(LoadedPass {
             source,
@@ -62,6 +94,7 @@ pub fn load_preset(dir: &Path) -> Result<LoadedPreset> {
     Ok(LoadedPreset {
         name: manifest.name,
         passes,
+        params,
     })
 }
 

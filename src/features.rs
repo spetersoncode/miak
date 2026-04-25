@@ -5,6 +5,8 @@ use realfft::RealToComplex;
 use realfft::num_complex::Complex;
 
 const FFT_SIZE: usize = 2048;
+pub const SPECTRUM_BINS: usize = 256;
+const SPECTRUM_GAIN: f32 = 30.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Features {
@@ -39,6 +41,8 @@ pub struct FeatureExtractor {
     flux_history: VecDeque<f32>,
     hann: Vec<f32>,
     log_acc: f32,
+    spectrum_smooth: Vec<f32>,
+    log_bin_edges: Vec<f32>,
 }
 
 impl FeatureExtractor {
@@ -52,6 +56,16 @@ impl FeatureExtractor {
             .map(|i| {
                 let phase = 2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32;
                 0.5 - 0.5 * phase.cos()
+            })
+            .collect();
+        // Log-spaced bin edges from 20 Hz to (Nyquist clamped to 20 kHz).
+        let nyquist = (sample_rate as f32 * 0.5).min(20_000.0);
+        let f_lo = 20.0_f32;
+        let f_hi = nyquist.max(f_lo * 2.0);
+        let log_bin_edges: Vec<f32> = (0..=SPECTRUM_BINS)
+            .map(|i| {
+                let t = i as f32 / SPECTRUM_BINS as f32;
+                f_lo * (f_hi / f_lo).powf(t)
             })
             .collect();
         Self {
@@ -70,10 +84,16 @@ impl FeatureExtractor {
             treble_fast: 0.0,
             level: 0.0,
             beat: 0.0,
-            flux_history: VecDeque::from(vec![0.0; 43]),
+            flux_history: VecDeque::from(vec![0.0; 90]),
             hann,
             log_acc: 0.0,
+            spectrum_smooth: vec![0.0; SPECTRUM_BINS],
+            log_bin_edges,
         }
+    }
+
+    pub fn spectrum(&self) -> &[f32] {
+        &self.spectrum_smooth
     }
 
     pub fn feed(&mut self, samples: &[f32]) {
@@ -110,17 +130,34 @@ impl FeatureExtractor {
             spec[lo..hi].iter().map(|x| x * x).sum::<f32>().sqrt()
         };
         // Per-band gains compensate for music's natural 1/f-ish energy distribution,
-        // not just band width. Treble has ~100× less energy than bass in typical
-        // music; the bigger multipliers make all three perceptually comparable.
+        // not just band width. Tuned for PipeWire-monitor-level signal (full digital
+        // amplitude); cpal mic-level input will be quieter than expected.
         let bass_raw = (band(&self.spectrum, 20.0, 200.0) * 6.0).min(2.0);
-        let mid_raw = (band(&self.spectrum, 200.0, 2000.0) * 18.0).min(2.0);
-        let treble_raw = (band(&self.spectrum, 2000.0, 8000.0) * 40.0).min(2.0);
+        let mid_raw = (band(&self.spectrum, 200.0, 2000.0) * 10.0).min(2.0);
+        let treble_raw = (band(&self.spectrum, 2000.0, 8000.0) * 20.0).min(2.0);
 
         let attack = 1.0 - (-dt / 0.04).exp();
         let release = 1.0 - (-dt / 0.18).exp();
         smooth(&mut self.bass, bass_raw, attack, release);
         smooth(&mut self.mid, mid_raw, attack, release);
         smooth(&mut self.treble, treble_raw, attack, release);
+
+        // Log-spaced spectrum: aggregate FFT bins into SPECTRUM_BINS buckets,
+        // smooth per-bucket with the same envelope shape as the bands.
+        let max_fft_bin = self.spectrum.len().saturating_sub(1);
+        for i in 0..SPECTRUM_BINS {
+            let lo_hz = self.log_bin_edges[i];
+            let hi_hz = self.log_bin_edges[i + 1];
+            let lo = ((lo_hz / bin_hz).floor() as usize).min(max_fft_bin);
+            let hi = ((hi_hz / bin_hz).ceil() as usize).min(max_fft_bin);
+            let raw = if hi > lo {
+                let s: f32 = self.spectrum[lo..=hi].iter().map(|x| x * x).sum();
+                (s / (hi - lo + 1) as f32).sqrt()
+            } else {
+                self.spectrum[lo]
+            } * SPECTRUM_GAIN;
+            smooth(&mut self.spectrum_smooth[i], raw, attack, release);
+        }
 
         let fast_a = 1.0 - (-dt / 0.008).exp();
         let fast_r = 1.0 - (-dt / 0.05).exp();
@@ -130,7 +167,7 @@ impl FeatureExtractor {
 
         let rms = (self.window.iter().map(|s| s * s).sum::<f32>() / self.window.len() as f32).sqrt();
         self.level = self.level * 0.9 + rms * 0.1;
-        let level_out = (self.level * 4.0).min(1.0);
+        let level_out = (self.level * 2.5).min(1.0);
 
         let flux: f32 = self
             .spectrum
@@ -148,9 +185,9 @@ impl FeatureExtractor {
             .sum::<f32>()
             / self.flux_history.len() as f32;
         let std = var.sqrt();
-        // Adaptive threshold (mean + 1.5σ) catches spectral spikes; absolute floor
-        // just guards against firing on near-silence noise floor.
-        let threshold = (mean + std * 1.5).max(0.05);
+        // Adaptive threshold (mean + 2.5σ) catches spectral spikes that exceed the
+        // recent ~1.5s baseline; absolute floor guards against firing on silence.
+        let threshold = (mean + std * 2.5).max(0.05);
         if flux > threshold {
             self.beat = 1.0;
         } else {

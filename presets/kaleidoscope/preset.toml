@@ -1,0 +1,12 @@
+name = "kaleidoscope"
+
+[params]
+# N-fold rotational symmetry. Try 4 / 6 / 8 / 12.
+segments = 8.0
+# Hue cycle speed (Hz-ish).
+hue_speed = 0.15
+# How aggressively the spectrum modulates radius.
+spectrum_kick = 0.45
+
+[[passes]]
+shader = "main.wgsl"

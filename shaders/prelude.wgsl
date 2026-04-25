@@ -1,7 +1,12 @@
 // miak prelude — auto-prepended to every preset shader.
-// This struct is the audio→shader contract. Do not change layout without
-// bumping a version; new fields go at the end of `bands`/`attacks` or as
-// new vec4s. Rust side: src/uniforms.rs#Globals.
+// Audio→shader contract. Do not change layout without bumping a version;
+// new fields go at the end of `bands`/`attacks` or as new vec4s.
+// Rust side: src/uniforms.rs#Globals, src/features.rs#SPECTRUM_BINS.
+//
+// Bindings on @group(0):
+//   0: Globals uniform
+//   1: spectrum (texture_1d<f32>, 256 log-spaced bins, 20 Hz → Nyquist)
+//   2: UserParams uniform (per-preset float knobs from preset.toml [params])
 
 struct Globals {
   resolution: vec2<f32>,
@@ -13,7 +18,13 @@ struct Globals {
   attacks: vec4<f32>,
 };
 
+struct UserParams {
+  values: array<vec4<f32>, 4>,
+};
+
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var spectrum: texture_1d<f32>;
+@group(0) @binding(2) var<uniform> user_params: UserParams;
 
 // Ergonomic accessors. Authors write `bass()` / `beat()` etc.
 fn bass() -> f32 { return g.bands.x; }
@@ -24,6 +35,19 @@ fn bass_attack() -> f32 { return g.attacks.x; }
 fn mid_attack() -> f32 { return g.attacks.y; }
 fn treble_attack() -> f32 { return g.attacks.z; }
 fn beat() -> f32 { return g.attacks.w; }
+
+// spec(t) samples the log-spaced spectrum at t in [0,1] with manual linear
+// interpolation between bins. t=0 ≈ 20 Hz, t=1 ≈ Nyquist.
+fn spec(t: f32) -> f32 {
+  let n = 256.0;
+  let scaled = clamp(t, 0.0, 1.0) * (n - 1.0);
+  let i0 = i32(floor(scaled));
+  let i1 = min(i0 + 1, i32(n) - 1);
+  let frac = scaled - f32(i0);
+  let a = textureLoad(spectrum, i0, 0).r;
+  let b = textureLoad(spectrum, i1, 0).r;
+  return mix(a, b, frac);
+}
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
