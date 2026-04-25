@@ -1,6 +1,10 @@
 // warp — feedback pass. Sample previous frame at a slightly zoomed-in/rotated
 // position, decay, then add new audio-reactive color injection.
 
+fn cell_hash(c: vec2<f32>) -> f32 {
+  return fract(sin(dot(c, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let center = vec2<f32>(0.5, 0.5);
@@ -29,9 +33,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let stream = band * (0.5 + 0.5 * sin(in.uv.y * 6.0 - g.time * 3.0))
              * mid() * vec3<f32>(0.25, 0.6, 1.0);
 
-  // Sparse sparkles gated by treble.
-  let dot_grid = sin(in.uv.x * 65.0) * sin(in.uv.y * 65.0);
-  let sparkle = max(0.0, dot_grid - 0.94) * treble() * 5.0 * vec3<f32>(1.0, 0.4, 0.9);
+  // Soft sparkles gated by treble. Coarse 18x18 grid + Gaussian blob; replaces
+  // the older sin(uv*65)*sin(uv*65) checkerboard which moired at small scales.
+  let grid_n = 18.0;
+  let base = floor(in.uv * grid_n);
+  var sp = 0.0;
+  for (var dy = -1; dy <= 1; dy = dy + 1) {
+    for (var dx = -1; dx <= 1; dx = dx + 1) {
+      let cv = base + vec2<f32>(f32(dx), f32(dy));
+      let cuv = (cv + vec2<f32>(0.5)) / grid_n;
+      let h = cell_hash(cv);
+      let gate = step(0.86, h);
+      let twinkle = 0.5 + 0.5 * sin(g.time * (5.0 + h * 9.0) + h * 17.3);
+      let d = (in.uv - cuv) * grid_n;
+      let blob = exp(-dot(d, d) * 7.0);
+      sp = sp + blob * gate * twinkle;
+    }
+  }
+  let sparkle = sp * treble() * 1.6 * vec3<f32>(1.0, 0.4, 0.9);
 
   return vec4<f32>(prev + beat_glow + stream + sparkle, 1.0);
 }
