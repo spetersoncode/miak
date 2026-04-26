@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "GPU audio visualizer in the spirit of Milkdrop"
 authors = ["Steven Peterson <slpeterson@gmail.com>"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/spetersoncode/miak"
 keywords = ["audio", "visualizer", "wgpu", "milkdrop", "music"]
 categories = ["multimedia::audio", "graphics", "visualization"]
 readme = "README.md"
-# Set `license` and `repository` before publishing to crates.io.
 
 [dependencies]
 anyhow = "1.0.102"
