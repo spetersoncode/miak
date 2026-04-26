@@ -14,6 +14,14 @@ pub struct AudioCapture {
     _backend: Backend,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AudioOpts {
+    /// Substring matched against input device names. None = system default.
+    pub device: Option<String>,
+    /// Skip the PipeWire backend even when available.
+    pub force_cpal: bool,
+}
+
 enum Backend {
     /// PipeWire owns its own thread; we just need to keep the consumer alive.
     /// The thread runs until process exit.
@@ -26,21 +34,16 @@ enum Backend {
 }
 
 impl AudioCapture {
-    pub fn start_default() -> Result<Self> {
-        let target_override = std::env::var("MIAK_AUDIO_DEVICE").ok();
-        let force_cpal = std::env::var("MIAK_AUDIO_BACKEND")
-            .map(|v| v.eq_ignore_ascii_case("cpal"))
-            .unwrap_or(false);
-
+    pub fn start(opts: AudioOpts) -> Result<Self> {
         #[cfg(target_os = "linux")]
-        if !force_cpal {
-            match start_pipewire(target_override.clone()) {
+        if !opts.force_cpal {
+            match start_pipewire(opts.device.clone()) {
                 Ok(cap) => return Ok(cap),
                 Err(e) => log::warn!("pipewire backend unavailable, falling back to cpal: {e:#}"),
             }
         }
 
-        start_cpal(target_override)
+        start_cpal(opts.device)
     }
 
     pub fn sample_rate(&self) -> u32 {

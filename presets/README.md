@@ -4,6 +4,13 @@ This is the canonical reference for writing a miak preset. Read it
 top-to-bottom once; after that the **Primitive library** and **Design
 lessons** sections are the parts you'll keep coming back to.
 
+> **Where presets live.** During development (`cargo run`) miak reads
+> from this `presets/` directory in the source tree and hot-reloads
+> on save. After `cargo install --path .`, presets live at
+> `~/.config/miak/presets/` (or your platform's equivalent) and are
+> seeded from this directory on first run. See the top-level
+> [`README.md`](../README.md#install) for the full install story.
+
 - [Quickstart](#quickstart)
 - [Preset format reference](#preset-format-reference)
 - [Primitive library](#primitive-library)
@@ -34,9 +41,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 ```
 
-Run with `MIAK_PRESET=hello cargo run` to skip auto-advance to it.
-The file watcher reloads the shader on save; shader compile errors are
-logged to the terminal and the previous preset stays on screen.
+Run with `MIAK_PRESET=hello cargo run` to skip straight to it (or set
+`playback.start_preset = "hello"` in `miak.toml` for an installed
+build). The file watcher reloads the shader on save; shader compile
+errors are logged to the terminal and the previous preset stays on
+screen.
 
 To check every preset's WGSL parses without launching the app, run
 `cargo run --example validate_presets`. It prints `OK` / `ERR` lines per

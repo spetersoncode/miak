@@ -135,15 +135,15 @@ pub fn list_preset_dirs(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries.into_iter().map(|e| e.path()).collect())
 }
 
-pub fn pick_initial_idx(paths: &[PathBuf]) -> usize {
-    if let Ok(name) = std::env::var("MIAK_PRESET") {
+pub fn pick_initial_idx(paths: &[PathBuf], requested: Option<&str>) -> usize {
+    if let Some(name) = requested.filter(|s| !s.is_empty()) {
         if let Some(i) = paths
             .iter()
-            .position(|p| p.file_name().map(|n| n == name.as_str()).unwrap_or(false))
+            .position(|p| p.file_name().map(|n| n == name).unwrap_or(false))
         {
             return i;
         }
-        log::warn!("MIAK_PRESET={name} not found among presets, defaulting to first");
+        log::warn!("preset \"{name}\" not found, defaulting to first");
     }
     0
 }

@@ -97,13 +97,16 @@ pub struct Renderer {
 }
 
 #[derive(Clone, Copy)]
-pub struct OverlayUiState {
-    pub show_bands: bool,
+pub struct OverlayUiState<'a> {
+    pub show_name: bool,
     pub show_spectrum: bool,
     pub show_help: bool,
     pub locked: bool,
     pub auto_advance: Option<Duration>,
     pub auto_advance_default: Duration,
+    pub fps: f32,
+    pub toast: Option<&'a str>,
+    pub toast_age_secs: f32,
 }
 
 struct CompiledPass {
@@ -119,7 +122,11 @@ struct CompiledPreset {
 }
 
 impl Renderer {
-    pub async fn new(window: Arc<Window>, preset_dir: &Path) -> Result<Self> {
+    pub async fn new(
+        window: Arc<Window>,
+        preset_dir: &Path,
+        start_preset: Option<&str>,
+    ) -> Result<Self> {
         let phys = window.inner_size();
         let size = (phys.width.max(1), phys.height.max(1));
 
@@ -381,7 +388,7 @@ impl Renderer {
         if preset_paths.is_empty() {
             return Err(anyhow!("no presets in {}", preset_dir.display()));
         }
-        let current_idx = pick_initial_idx(&preset_paths);
+        let current_idx = pick_initial_idx(&preset_paths, start_preset);
 
         let mut me = Self {
             surface,
@@ -416,7 +423,7 @@ impl Renderer {
         };
         me.load_current()?;
         log::info!(
-            "keys: ←/→ or N/P cycle, R random, L lock, A auto-advance, ↑/↓ interval, O name, S spectrum, H help"
+            "keys: ←/→/N/P cycle, R/Space random, L lock, A auto, ↑/↓ interval, O name+FPS, S spectrum+meters, F fullscreen, H help, Esc quit"
         );
         Ok(me)
     }
@@ -699,7 +706,7 @@ impl Renderer {
         &mut self,
         f: Features,
         spectrum: &[f32],
-        ov: OverlayUiState,
+        ov: OverlayUiState<'_>,
     ) -> Result<()> {
         let preset_time = self.preset_loaded_at.elapsed().as_secs_f32();
         let globals = Globals::from_features(
@@ -888,17 +895,26 @@ impl Renderer {
             rpass.draw(0..3, 0..1);
         }
 
-        if ov.show_bands || ov.show_spectrum || ov.show_help {
+        // The overlay pass also owns the toast HUD, which must render even
+        // when the user has hidden every named overlay group. A live (or
+        // recently-fired) toast forces the pass on.
+        let toast_visible = ov
+            .toast
+            .is_some_and(|_| ov.toast_age_secs < crate::uniforms::TOAST_FADE_SECS);
+        if ov.show_name || ov.show_spectrum || ov.show_help || toast_visible {
             let state = OverlayState {
                 name: &preset.name,
                 features: f,
                 size: self.size,
-                show_bands: ov.show_bands,
+                show_name: ov.show_name,
                 show_spectrum: ov.show_spectrum,
                 show_help: ov.show_help,
                 locked: ov.locked,
                 auto_advance: ov.auto_advance,
                 auto_advance_default: ov.auto_advance_default,
+                fps: ov.fps,
+                toast: ov.toast,
+                toast_age_secs: ov.toast_age_secs,
             };
             self.overlay.update(&self.queue, &state);
             self.overlay.render(&mut encoder, &surface_view);

@@ -8,12 +8,13 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 mod audio;
 #[cfg(target_os = "linux")]
 mod audio_pipewire;
 mod buffer;
+mod config;
 mod features;
 mod overlay;
 mod preset;
@@ -21,7 +22,7 @@ mod renderer;
 mod uniforms;
 mod watcher;
 
-use audio::AudioCapture;
+use audio::{AudioCapture, AudioOpts};
 use features::FeatureExtractor;
 use renderer::{OverlayUiState, Renderer};
 use watcher::PresetWatcher;
@@ -35,7 +36,8 @@ struct App {
     start: Instant,
     last_frame: Instant,
     preset_dir: PathBuf,
-    overlay_enabled: bool,
+    start_preset: Option<String>,
+    name_enabled: bool,
     spectrum_enabled: bool,
     help_enabled: bool,
     locked: bool,
@@ -44,6 +46,18 @@ struct App {
     last_change: Instant,
     rng: u64,
     recent: VecDeque<usize>,
+    fps_ema: f32,
+    toast: Option<String>,
+    toast_started: Option<Instant>,
+    fullscreen: bool,
+}
+
+fn parse_bool_env(name: &str) -> Option<bool> {
+    std::env::var(name).ok().and_then(|v| match v.as_str() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
+    })
 }
 
 const AUTO_ADVANCE_MIN: Duration = Duration::from_secs(1);
@@ -120,30 +134,41 @@ fn advance_to_random(
 }
 
 impl App {
-    fn new(preset_dir: PathBuf, shader_dir: PathBuf) -> Result<Self> {
-        let audio = AudioCapture::start_default()?;
+    fn new(preset_dir: PathBuf, cfg: config::Config) -> Result<Self> {
+        // Audio: env vars override config, then we hand the result to the
+        // capture layer so audio.rs stays oblivious to config plumbing.
+        let device_env = std::env::var("MIAK_AUDIO_DEVICE").ok();
+        let device_cfg = Some(cfg.audio.device.clone()).filter(|s| !s.is_empty());
+        let device = device_env.or(device_cfg);
+        let force_cpal = std::env::var("MIAK_AUDIO_BACKEND")
+            .map(|v| v.eq_ignore_ascii_case("cpal"))
+            .unwrap_or_else(|_| cfg.audio.backend.eq_ignore_ascii_case("cpal"));
+        let audio = AudioCapture::start(AudioOpts { device, force_cpal })?;
+
         let features = FeatureExtractor::new(audio.sample_rate());
-        let watcher = PresetWatcher::new(&[&preset_dir, &shader_dir])?;
+        let watcher = PresetWatcher::new(&[&preset_dir])?;
         let now = Instant::now();
 
-        let overlay_enabled = matches!(
-            std::env::var("MIAK_OVERLAY").ok().as_deref(),
-            Some("1") | Some("true")
-        );
-        let spectrum_enabled = matches!(
-            std::env::var("MIAK_SPECTRUM").ok().as_deref(),
-            Some("1") | Some("true")
-        );
-        let auto_advance_default = std::env::var("MIAK_AUTO_ADVANCE_SECS")
+        let name_enabled = parse_bool_env("MIAK_OVERLAY").unwrap_or(cfg.overlay.show_name);
+        let spectrum_enabled =
+            parse_bool_env("MIAK_SPECTRUM").unwrap_or(cfg.overlay.show_spectrum);
+
+        let interval_env = std::env::var("MIAK_AUTO_ADVANCE_SECS")
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
-            .filter(|s| *s > 0.0)
-            .map(Duration::from_secs_f32)
-            .unwrap_or_else(|| Duration::from_secs(15));
-        let auto_advance = match std::env::var("MIAK_AUTO_ADVANCE").ok().as_deref() {
-            Some("0") | Some("false") | Some("off") => None,
+            .filter(|s| *s > 0.0);
+        let interval = interval_env
+            .or(Some(cfg.playback.auto_advance_secs).filter(|s| *s > 0.0))
+            .unwrap_or(15.0);
+        let auto_advance_default = Duration::from_secs_f32(interval);
+        let auto_advance = match parse_bool_env("MIAK_AUTO_ADVANCE") {
+            Some(false) => None,
             _ => Some(auto_advance_default),
         };
+
+        let start_preset = std::env::var("MIAK_PRESET")
+            .ok()
+            .or(Some(cfg.playback.start_preset.clone()).filter(|s| !s.is_empty()));
 
         let rng_seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -161,7 +186,8 @@ impl App {
             start: now,
             last_frame: now,
             preset_dir,
-            overlay_enabled,
+            start_preset,
+            name_enabled,
             spectrum_enabled,
             help_enabled: false,
             locked: false,
@@ -170,7 +196,18 @@ impl App {
             last_change: now,
             rng: rng_seed.max(1),
             recent: VecDeque::with_capacity(RANDOM_HISTORY + 1),
+            fps_ema: 60.0,
+            toast: None,
+            toast_started: None,
+            fullscreen: false,
         })
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>) {
+        let s = msg.into();
+        log::info!("{s}");
+        self.toast = Some(s);
+        self.toast_started = Some(Instant::now());
     }
 }
 
@@ -181,8 +218,12 @@ impl ApplicationHandler for App {
             .with_title("miak")
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
-        let renderer = pollster::block_on(Renderer::new(window.clone(), &self.preset_dir))
-            .expect("init renderer");
+        let renderer = pollster::block_on(Renderer::new(
+            window.clone(),
+            &self.preset_dir,
+            self.start_preset.as_deref(),
+        ))
+        .expect("init renderer");
         window.request_redraw();
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -204,6 +245,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => event_loop.exit(),
                     Key::Named(NamedKey::ArrowRight) => self.cycle_preset(1),
                     Key::Named(NamedKey::ArrowLeft) => self.cycle_preset(-1),
                     Key::Named(NamedKey::ArrowUp) => {
@@ -212,26 +254,18 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowDown) => {
                         self.adjust_interval(-(AUTO_ADVANCE_STEP.as_secs() as i64));
                     }
+                    Key::Named(NamedKey::Space) => self.random_preset(),
                     Key::Character(c) if c == "n" || c == "N" => self.cycle_preset(1),
                     Key::Character(c) if c == "p" || c == "P" => self.cycle_preset(-1),
                     Key::Character(c) if c == "r" || c == "R" => self.random_preset(),
-                    Key::Character(c) if c == "l" || c == "L" => {
-                        self.locked = !self.locked;
-                        if !self.locked {
-                            self.last_change = Instant::now();
-                        }
-                        log::info!("lock {}", if self.locked { "on" } else { "off" });
-                    }
+                    Key::Character(c) if c == "l" || c == "L" => self.toggle_lock(),
                     Key::Character(c) if c == "h" || c == "H" || c == "?" => {
                         self.help_enabled = !self.help_enabled;
                         log::info!("help {}", if self.help_enabled { "on" } else { "off" });
                     }
                     Key::Character(c) if c == "o" || c == "O" => {
-                        self.overlay_enabled = !self.overlay_enabled;
-                        log::info!(
-                            "overlay {}",
-                            if self.overlay_enabled { "on" } else { "off" }
-                        );
+                        self.name_enabled = !self.name_enabled;
+                        log::info!("name {}", if self.name_enabled { "on" } else { "off" });
                     }
                     Key::Character(c) if c == "s" || c == "S" => {
                         self.spectrum_enabled = !self.spectrum_enabled;
@@ -247,10 +281,11 @@ impl ApplicationHandler for App {
                         };
                         self.last_change = Instant::now();
                         match self.auto_advance {
-                            Some(d) => log::info!("auto-advance on: {:.1}s", d.as_secs_f32()),
+                            Some(d) => log::info!("auto-advance on ({:.0}s)", d.as_secs_f32()),
                             None => log::info!("auto-advance off"),
                         }
                     }
+                    Key::Character(c) if c == "f" || c == "F" => self.toggle_fullscreen(),
                     _ => {}
                 }
             }
@@ -259,6 +294,12 @@ impl ApplicationHandler for App {
                 let dt = (now - self.last_frame).as_secs_f32().max(1e-4);
                 self.last_frame = now;
                 let t = (now - self.start).as_secs_f32();
+
+                // EMA over instantaneous FPS. alpha 0.1 settles in ~1s at 60fps
+                // and hides per-frame jitter without lagging too far behind real
+                // dips.
+                let inst_fps = 1.0 / dt;
+                self.fps_ema = self.fps_ema * 0.9 + inst_fps * 0.1;
 
                 let samples = self.audio.drain();
                 self.features.feed(&samples);
@@ -279,13 +320,25 @@ impl ApplicationHandler for App {
                     self.last_change = now;
                 }
 
+                let toast_age = self
+                    .toast_started
+                    .map(|t| (now - t).as_secs_f32())
+                    .unwrap_or(f32::INFINITY);
+                let toast_text = self
+                    .toast
+                    .as_deref()
+                    .filter(|_| toast_age < uniforms::TOAST_FADE_SECS);
+
                 let ov = OverlayUiState {
-                    show_bands: self.overlay_enabled,
+                    show_name: self.name_enabled,
                     show_spectrum: self.spectrum_enabled,
                     show_help: self.help_enabled,
                     locked: self.locked,
                     auto_advance: self.auto_advance,
                     auto_advance_default: self.auto_advance_default,
+                    fps: self.fps_ema,
+                    toast: toast_text,
+                    toast_age_secs: toast_age,
                 };
                 if let Err(e) = renderer.render(f, self.features.spectrum(), ov) {
                     log::error!("render: {e:#}");
@@ -307,6 +360,7 @@ impl App {
             return;
         }
         self.last_change = Instant::now();
+        // No toast: the visual change IS the feedback for next/prev.
     }
 
     fn random_preset(&mut self) {
@@ -335,19 +389,65 @@ impl App {
         if self.auto_advance.is_some() {
             self.auto_advance = Some(new);
         }
-        log::info!("interval: {:.1}s", new.as_secs_f32());
+        self.show_toast(format!("interval {:.0}s", new.as_secs_f32()));
+    }
+
+    fn toggle_lock(&mut self) {
+        self.locked = !self.locked;
+        if !self.locked {
+            self.last_change = Instant::now();
+        }
+        self.show_toast(if self.locked { "LOCKED" } else { "UNLOCKED" });
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        let Some(window) = self.window.as_ref() else { return };
+        self.fullscreen = !self.fullscreen;
+        let mode = if self.fullscreen {
+            // Borderless on the current monitor — works across X11/Wayland/macOS/Windows
+            // without needing to enumerate exclusive video modes.
+            Some(Fullscreen::Borderless(None))
+        } else {
+            None
+        };
+        window.set_fullscreen(mode);
+        log::info!("fullscreen {}", if self.fullscreen { "on" } else { "off" });
     }
 }
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let preset_dir = manifest_dir.join("presets");
-    let shader_dir = manifest_dir.join("shaders");
+    // Dev-mode escape hatch: when run from `cargo run`, the source tree's
+    // presets/ takes precedence so authoring iterates without touching the
+    // user config dir. CARGO_MANIFEST_DIR is only set by cargo-driven runs;
+    // an installed binary will hit the XDG branch.
+    let preset_dir = if let Some(p) = std::option_env!("CARGO_MANIFEST_DIR")
+        .map(|d| PathBuf::from(d).join("presets"))
+        .filter(|_| std::env::var_os("MIAK_USE_REPO_PRESETS").is_some() || cfg!(debug_assertions))
+        .filter(|p| p.exists())
+    {
+        log::info!("using repo presets at {}", p.display());
+        p
+    } else {
+        let paths = config::paths()?;
+        config::seed_presets_if_missing(&paths.presets_dir)?;
+        paths.presets_dir
+    };
+
+    let cfg = match config::paths() {
+        Ok(paths) => config::load_or_seed(&paths.config_file).unwrap_or_else(|e| {
+            log::warn!("config load failed ({e:#}); using defaults");
+            config::Config::default()
+        }),
+        Err(e) => {
+            log::warn!("config dir unavailable ({e:#}); using defaults");
+            config::Config::default()
+        }
+    };
 
     let event_loop = EventLoop::new()?;
-    let mut app = App::new(preset_dir, shader_dir)?;
+    let mut app = App::new(preset_dir, cfg)?;
     event_loop.run_app(&mut app)?;
     Ok(())
 }

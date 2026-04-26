@@ -2,12 +2,20 @@
 name = "miak"
 version = "0.1.0"
 edition = "2024"
+description = "GPU audio visualizer in the spirit of Milkdrop"
+authors = ["Steven Peterson <slpeterson@gmail.com>"]
+keywords = ["audio", "visualizer", "wgpu", "milkdrop", "music"]
+categories = ["multimedia::audio", "graphics", "visualization"]
+readme = "README.md"
+# Set `license` and `repository` before publishing to crates.io.
 
 [dependencies]
 anyhow = "1.0.102"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 cpal = "0.17.3"
+directories = "6.0.0"
 env_logger = "0.11.10"
+include_dir = "0.7.4"
 log = "0.4.29"
 notify = "8.2.0"
 pollster = "0.4.0"

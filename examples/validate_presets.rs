@@ -59,8 +59,24 @@ fn build_source(manifest: &Manifest, dir: &Path, pass: &PassDef) -> std::io::Res
 
 fn main() -> std::io::Result<()> {
     let presets_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("presets");
+    let shaders_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
     let mut total = 0usize;
     let mut failed = 0usize;
+
+    // Standalone shaders (overlay) — these aren't part of any preset but ship
+    // with the binary, so a regression here breaks every run.
+    for name in ["overlay.wgsl"] {
+        let path = shaders_dir.join(name);
+        let src = std::fs::read_to_string(&path)?;
+        total += 1;
+        match naga::front::wgsl::parse_str(&src) {
+            Ok(_) => println!("OK  {name}"),
+            Err(e) => {
+                failed += 1;
+                println!("ERR {name}:\n{}", e.emit_to_string(&src));
+            }
+        }
+    }
 
     let mut entries: Vec<_> = std::fs::read_dir(&presets_dir)?
         .filter_map(|e| e.ok())

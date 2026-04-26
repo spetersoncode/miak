@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::features::Features;
 use crate::uniforms::{
-    OVERLAY_FLAG_BANDS, OVERLAY_FLAG_HELP, OVERLAY_FLAG_SPECTRUM, OverlayUniform,
+    OVERLAY_FLAG_HELP, OVERLAY_FLAG_NAME, OVERLAY_FLAG_SPECTRUM, OverlayUniform,
 };
 
 #[derive(Clone, Copy)]
@@ -10,12 +10,15 @@ pub struct OverlayState<'a> {
     pub name: &'a str,
     pub features: Features,
     pub size: (u32, u32),
-    pub show_bands: bool,
+    pub show_name: bool,
     pub show_spectrum: bool,
     pub show_help: bool,
     pub locked: bool,
     pub auto_advance: Option<Duration>,
     pub auto_advance_default: Duration,
+    pub fps: f32,
+    pub toast: Option<&'a str>,
+    pub toast_age_secs: f32,
 }
 
 const FONT_W: usize = 5;
@@ -196,8 +199,8 @@ impl Overlay {
         self.uniform.bands = [f.bass, f.mid, f.treble, f.level];
         self.uniform.attacks = [f.bass_attack, f.mid_attack, f.treble_attack, f.beat];
         let mut flags = 0u32;
-        if state.show_bands {
-            flags |= OVERLAY_FLAG_BANDS;
+        if state.show_name {
+            flags |= OVERLAY_FLAG_NAME;
         }
         if state.show_spectrum {
             flags |= OVERLAY_FLAG_SPECTRUM;
@@ -207,6 +210,7 @@ impl Overlay {
         }
         self.uniform.flags = flags;
         self.uniform.auto_advance_secs = state.auto_advance_default.as_secs_f32();
+        self.uniform.fps = state.fps;
 
         let label = if state.locked {
             format!("{}  [LOCKED]", state.name)
@@ -214,6 +218,17 @@ impl Overlay {
             state.name.to_string()
         };
         self.uniform.set_text(&label);
+
+        match state.toast {
+            Some(text) => {
+                self.uniform.set_toast(text);
+                self.uniform.toast_age_secs = state.toast_age_secs;
+            }
+            None => {
+                self.uniform.toast_char_count = 0;
+                self.uniform.toast_age_secs = f32::INFINITY;
+            }
+        }
 
         if state.show_help {
             let interval = state.auto_advance_default.as_secs_f32();
@@ -223,16 +238,16 @@ impl Overlay {
                 "MIAK CONTROLS".to_string(),
                 "".to_string(),
                 "  N / P / arrows   next / prev preset".to_string(),
-                "  R                random preset".to_string(),
+                "  R or SPACE       random preset".to_string(),
                 "  L                lock current preset".to_string(),
                 "  A                toggle auto-advance".to_string(),
                 "  UP / DOWN        change interval (1s)".to_string(),
-                "  O                toggle name overlay".to_string(),
-                "  S                toggle spectrum graph".to_string(),
+                "  O                toggle name + FPS".to_string(),
+                "  S                toggle spectrum + meters".to_string(),
+                "  F                toggle fullscreen".to_string(),
                 "  H or ?           toggle this help".to_string(),
-                "".to_string(),
                 format!(
-                    "  interval: {:>4.1}s   locked: {}   auto: {}",
+                    "  ESC quit  | int {:>4.1}s  lock {}  auto {}",
                     interval, lock_state, auto_state
                 ),
             ];

@@ -73,15 +73,20 @@ pub const OVERLAY_TEXT_LEN: usize = 64;
 pub const OVERLAY_HELP_LINES: usize = 12;
 pub const OVERLAY_HELP_COLS: usize = 40;
 pub const OVERLAY_HELP_LEN: usize = OVERLAY_HELP_LINES * OVERLAY_HELP_COLS;
+pub const TOAST_TEXT_LEN: usize = 48;
+pub const TOAST_FADE_SECS: f32 = 1.2;
 
-// Overlay-pass uniform: resolution + audio + the preset name as packed u32 codepoints.
-// std140-aligned: vec4 chunks. text[] is 16 vec4<u32> = 64 chars.
-// help_text[] is OVERLAY_HELP_LINES * OVERLAY_HELP_COLS / 4 vec4<u32>; each line is
-// padded to OVERLAY_HELP_COLS chars so the shader can index by (line, col).
-pub const OVERLAY_FLAG_BANDS: u32 = 0x1;
+// Bit 0 covers the preset name + FPS readout (top-left).
+// Bit 1 covers the spectrum graph + four-band bars + beat dot — these are all
+// "audio HUD" and toggle as one. Bit 2 is the centered help modal.
+pub const OVERLAY_FLAG_NAME: u32 = 0x1;
 pub const OVERLAY_FLAG_SPECTRUM: u32 = 0x2;
 pub const OVERLAY_FLAG_HELP: u32 = 0x4;
 
+// Mirrors shaders/overlay.wgsl::OverlayUniform. All offsets are std140-friendly:
+// vec4 fields land on 16-byte boundaries; small scalars fill the gaps. The four
+// f32/u32 fields between help_cols and text pack a scalar quad ending at
+// offset 80, where the first array<vec4<u32>> begins.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct OverlayUniform {
@@ -93,9 +98,14 @@ pub struct OverlayUniform {
     pub auto_advance_secs: f32,
     pub help_lines: u32,
     pub help_cols: u32,
+    pub fps: f32,
+    pub toast_age_secs: f32,
+    pub toast_char_count: u32,
     pub _pad0: u32,
+    pub _pad1: u32,
     pub text: [[u32; 4]; OVERLAY_TEXT_LEN / 4],
     pub help_text: [[u32; 4]; OVERLAY_HELP_LEN / 4],
+    pub toast_text: [[u32; 4]; TOAST_TEXT_LEN / 4],
 }
 
 impl Default for OverlayUniform {
@@ -109,9 +119,14 @@ impl Default for OverlayUniform {
             auto_advance_secs: 0.0,
             help_lines: 0,
             help_cols: 0,
+            fps: 0.0,
+            toast_age_secs: f32::INFINITY,
+            toast_char_count: 0,
             _pad0: 0,
+            _pad1: 0,
             text: [[0; 4]; OVERLAY_TEXT_LEN / 4],
             help_text: [[0; 4]; OVERLAY_HELP_LEN / 4],
+            toast_text: [[0; 4]; TOAST_TEXT_LEN / 4],
         }
     }
 }
@@ -147,6 +162,22 @@ impl OverlayUniform {
         self.help_cols = OVERLAY_HELP_COLS as u32;
         for (i, w) in buf.iter().enumerate() {
             self.help_text[i / 4][i % 4] = *w;
+        }
+    }
+
+    pub fn set_toast(&mut self, s: &str) {
+        let mut buf = [0u32; TOAST_TEXT_LEN];
+        let mut n = 0;
+        for c in s.chars() {
+            if n >= TOAST_TEXT_LEN {
+                break;
+            }
+            buf[n] = c as u32;
+            n += 1;
+        }
+        self.toast_char_count = n as u32;
+        for (i, w) in buf.iter().enumerate() {
+            self.toast_text[i / 4][i % 4] = *w;
         }
     }
 }

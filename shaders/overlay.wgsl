@@ -1,19 +1,25 @@
-// Overlay pass: preset name (top-left) + audio band bars (top-right) +
-// beat indicator + optional spectrum graph (bottom) + optional help panel
-// (centered). Drawn with alpha blending on top of the preset's screen output.
+// Overlay pass: preset name + FPS (top-left, OVERLAY_FLAG_NAME),
+// audio band bars + beat dot + spectrum graph (OVERLAY_FLAG_SPECTRUM),
+// help panel (centered, OVERLAY_FLAG_HELP), and an always-visible toast
+// that fades over ~1.2s. Alpha-blended on top of the preset's screen output.
 
 struct OverlayUniform {
   resolution: vec2<f32>,
   char_count: u32,
-  flags: u32,                              // bit 0: name+bars, bit 1: spectrum, bit 2: help
+  flags: u32,                              // bit 0: name+fps, bit 1: spectrum+bars+beat, bit 2: help
   bands: vec4<f32>,
   attacks: vec4<f32>,
   auto_advance_secs: f32,
   help_lines: u32,
   help_cols: u32,
+  fps: f32,
+  toast_age_secs: f32,
+  toast_char_count: u32,
   _pad0: u32,
+  _pad1: u32,
   text: array<vec4<u32>, 16>,              // 64 chars, packed
   help_text: array<vec4<u32>, 120>,        // 12 lines x 40 cols = 480 chars / 4 = 120 vec4u
+  toast_text: array<vec4<u32>, 12>,        // 48 chars
 };
 
 @group(0) @binding(0) var<uniform> ov: OverlayUniform;
@@ -52,6 +58,15 @@ fn get_char(i: u32) -> u32 {
 
 fn get_help_char(i: u32) -> u32 {
   let v = ov.help_text[i / 4u];
+  let comp = i % 4u;
+  if (comp == 0u) { return v.x; }
+  if (comp == 1u) { return v.y; }
+  if (comp == 2u) { return v.z; }
+  return v.w;
+}
+
+fn get_toast_char(i: u32) -> u32 {
+  let v = ov.toast_text[i / 4u];
   let comp = i % 4u;
   if (comp == 0u) { return v.x; }
   if (comp == 1u) { return v.y; }
@@ -100,7 +115,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   var out_color = vec3<f32>(0.0);
   var out_alpha = 0.0;
 
-  let show_bands = (ov.flags & 1u) != 0u;
+  let show_name = (ov.flags & 1u) != 0u;
   let show_spectrum = (ov.flags & 2u) != 0u;
   let show_help = (ov.flags & 4u) != 0u;
 
@@ -158,14 +173,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // ---- Text background panel
-  if (show_bands && ov.char_count > 0u && rect_contains(px, text_box0, text_box1)) {
+  // ---- Preset name background panel (title only; FPS lives at top-right)
+  if (show_name && ov.char_count > 0u && rect_contains(px, text_box0, text_box1)) {
     out_color = vec3<f32>(0.0);
     out_alpha = 0.45;
   }
 
-  // ---- Glyphs
-  if (show_bands && ov.char_count > 0u && rect_contains(px, vec2<f32>(text_x0, text_y0),
+  // ---- Preset name glyphs
+  if (show_name && ov.char_count > 0u && rect_contains(px, vec2<f32>(text_x0, text_y0),
                                                 vec2<f32>(text_x0 + text_w, text_y0 + cell_h))) {
     let local = px - vec2<f32>(text_x0, text_y0);
     let char_idx = u32(floor(local.x / cell_w));
@@ -183,8 +198,58 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // ---- Bars background panel
-  if (show_bands && rect_contains(px, bars_box0, bars_box1)) {
+  // ---- FPS readout (top-right, "FPS NNN" right-aligned). Sits to the left
+  //      of where the bars region is — that position is fixed regardless of
+  //      whether spectrum is on, so the layout doesn't shift.
+  let fps_text_w = 7.0 * cell_w;
+  // 32px gap leaves room for the beat dot (16px wide) when spectrum is on.
+  let fps_x0 = bars_x0 - 32.0 - fps_text_w;
+  let fps_y0 = pad;
+  let fps_panel_x0 = fps_x0 - 4.0;
+  let fps_panel_y0 = fps_y0 - 4.0;
+  let fps_panel_x1 = fps_x0 + fps_text_w + 4.0;
+  let fps_panel_y1 = fps_y0 + cell_h + 4.0;
+  if (show_name && rect_contains(px, vec2<f32>(fps_panel_x0, fps_panel_y0),
+                                      vec2<f32>(fps_panel_x1, fps_panel_y1))) {
+    if (out_alpha < 0.45) {
+      out_color = vec3<f32>(0.0);
+      out_alpha = 0.35;
+    }
+  }
+  if (show_name && rect_contains(px, vec2<f32>(fps_x0, fps_y0),
+                                  vec2<f32>(fps_x0 + fps_text_w, fps_y0 + cell_h))) {
+    // 999 cap is just defensive — real values track monitor refresh.
+    let fps_int = u32(clamp(ov.fps, 0.0, 999.0));
+    let h = fps_int / 100u;
+    let t = (fps_int / 10u) % 10u;
+    let o = fps_int % 10u;
+    let local = px - vec2<f32>(fps_x0, fps_y0);
+    let char_idx = u32(floor(local.x / cell_w));
+    var cc: u32 = 0u;
+    if (char_idx == 0u) { cc = 70u; }                // 'F'
+    else if (char_idx == 1u) { cc = 80u; }           // 'P'
+    else if (char_idx == 2u) { cc = 83u; }           // 'S'
+    else if (char_idx == 3u) { cc = 32u; }           // ' '
+    // Hundreds slot collapses to a leading space below 100, so 60 reads
+    // as " 60" right-aligned and 144 reads as "144".
+    else if (char_idx == 4u) { cc = select(48u + h, 32u, h == 0u); }
+    else if (char_idx == 5u) { cc = 48u + t; }
+    else if (char_idx == 6u) { cc = 48u + o; }
+    if (cc != 0u) {
+      let in_x = local.x - f32(char_idx) * cell_w;
+      let in_y = local.y;
+      let gx = u32(floor(in_x / scale));
+      let gy = u32(floor(in_y / scale));
+      let v = sample_glyph(cc, gx, gy);
+      if (v > 0.5) {
+        out_color = vec3<f32>(0.75, 0.85, 1.0);
+        out_alpha = 0.85;
+      }
+    }
+  }
+
+  // ---- Bars background panel (now grouped with spectrum)
+  if (show_spectrum && rect_contains(px, bars_box0, bars_box1)) {
     if (out_alpha < 0.45) {
       out_color = vec3<f32>(0.0);
       out_alpha = 0.35;
@@ -192,7 +257,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // ---- Bars
-  if (show_bands && rect_contains(px, vec2<f32>(bars_x0, bars_y0),
+  if (show_spectrum && rect_contains(px, vec2<f32>(bars_x0, bars_y0),
                         vec2<f32>(bars_x0 + bars_total_w, bars_y0 + bar_h_max))) {
     let lx = px.x - bars_x0;
     let bar_pitch = bar_w + bar_gap;
@@ -220,12 +285,57 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   // ---- Beat dot (left of bars)
   let beat_center = vec2<f32>(bars_x0 - 18.0, bars_y0 + 10.0);
   let d = length(px - beat_center);
-  if (show_bands && d < 8.0) {
+  if (show_spectrum && d < 8.0) {
     let b = clamp(ov.attacks.w, 0.0, 1.0);
     let dot_a = max(0.25, b);
     let dot_c = mix(vec3<f32>(0.4, 0.0, 0.0), vec3<f32>(1.0, 0.25, 0.25), b);
     out_color = dot_c;
     out_alpha = dot_a;
+  }
+
+  // ---- Toast (centered banner that fades over ~1.2s). Always visible
+  //      regardless of name/spectrum flags so users get feedback even when
+  //      the rest of the HUD is hidden.
+  if (ov.toast_char_count > 0u) {
+    // Visible for the first ~half, then linearly fade.
+    let toast_alpha = clamp(1.0 - max(0.0, ov.toast_age_secs - 0.6) / 0.6, 0.0, 1.0);
+    if (toast_alpha > 0.0) {
+      let t_scale = 2.0;
+      let t_cell_w = 8.0 * t_scale;
+      let t_cell_h = 8.0 * t_scale;
+      let t_text_w = f32(ov.toast_char_count) * t_cell_w;
+      let t_pad_x = 12.0;
+      let t_pad_y = 6.0;
+      let t_panel_w = t_text_w + 2.0 * t_pad_x;
+      let t_panel_h = t_cell_h + 2.0 * t_pad_y;
+      let t_panel_x0 = floor((ov.resolution.x - t_panel_w) * 0.5);
+      let t_panel_y0 = 70.0;
+      let t_panel_x1 = t_panel_x0 + t_panel_w;
+      let t_panel_y1 = t_panel_y0 + t_panel_h;
+      if (rect_contains(px, vec2<f32>(t_panel_x0, t_panel_y0),
+                            vec2<f32>(t_panel_x1, t_panel_y1))) {
+        out_color = vec3<f32>(0.0);
+        out_alpha = 0.55 * toast_alpha;
+        let t_text_x = t_panel_x0 + t_pad_x;
+        let t_text_y = t_panel_y0 + t_pad_y;
+        let local = px - vec2<f32>(t_text_x, t_text_y);
+        if (local.x >= 0.0 && local.y >= 0.0 && local.y < t_cell_h) {
+          let char_idx = u32(floor(local.x / t_cell_w));
+          if (char_idx < ov.toast_char_count) {
+            let cc = get_toast_char(char_idx);
+            let in_x = local.x - f32(char_idx) * t_cell_w;
+            let in_y = local.y;
+            let gx = u32(floor(in_x / t_scale));
+            let gy = u32(floor(in_y / t_scale));
+            let v = sample_glyph(cc, gx, gy);
+            if (v > 0.5) {
+              out_color = vec3<f32>(1.0, 0.95, 0.55);
+              out_alpha = toast_alpha;
+            }
+          }
+        }
+      }
+    }
   }
 
   // ---- Help panel (centered modal). Drawn last so it sits on top.
